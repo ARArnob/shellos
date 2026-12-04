@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# shellos - CLI entrypoint: start, stop, submit, ps, kill, stat, policy, replay
+
+BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SHELLOS_HOME="$(cd "$BIN_DIR/.." && pwd)"
+source "$SHELLOS_HOME/lib/config.sh"
+source "$SHELLOS_HOME/lib/sync.sh"
+source "$SHELLOS_HOME/lib/jobtable.sh"
+source "$SHELLOS_HOME/lib/scheduler.sh"
+source "$SHELLOS_HOME/lib/reporter.sh"
+
+VALID_POLICIES="fcfs sjf priority rr"
+
+usage() {
+    cat <<'USAGE'
+ShellOS - user-space batch operating layer in Bash
+
+  shellos submit [-p PRIO] [-b BURST_MS] [-m MEM_KB] [-a ARRIVAL_MS] [-u USER] -- CMD [ARGS...]
+  shellos ps [-a]            list jobs (default hides TERMINATED, -a shows all)
+  shellos kill ID            kill a job
+  shellos stat [ID]          one job with its events, or an overall summary
+  shellos policy [NAME]      show or set policy: fcfs | sjf | priority | rr
+  shellos start [OPTS]       run the scheduler daemon ([-s SLOTS] [-q QUANTUM_MS] [-p POLICY] [-d])
+  shellos stop               stop the scheduler daemon
+  shellos gantt [--width N]  ASCII Gantt chart of job execution from events.log
+  shellos dashboard [OPTS]   live system dashboard (--once, -i SEC, -n COUNT)
+  shellos report             per-job and average WT/TAT/RT metrics
+  shellos replay NAME        deterministic workload       (Phase 4, not implemented yet)
+
+Defaults: PRIO=5  BURST_MS=5000  MEM_KB=32768  ARRIVAL_MS=0  USER=$USER
+Lower PRIO number = higher priority. ARRIVAL_MS is an offset from submit time.
+Set SHELLOS_NO_LOCK=1 to disable the lock (corruption demo only).
+USAGE
+}
+
+die() { echo "shellos: $*" >&2; exit 1; }
+is_int() { [[ "$1" =~ ^[0-9]+$ ]]; }
+
+_daemon_pid() {
+    [[ -f "$PID_FILE" ]] || return 1
+    local pid
+    pid=$(<"$PID_FILE") 2>/dev/null || return 1
+    [[ -n "$pid" ]] && is_int "$pid" && kill -0 "$pid" 2>/dev/null || return 1
+    echo "$pid"
+}
+
+cmd_submit() {
+    local prio=5 burst=5000 mem=32768 arrival=0 owner="${USER:-$(id -un)}"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -p) prio="$2";    shift 2 ;;
+            -b) burst="$2";   shift 2 ;;
+            -m) mem="$2";     shift 2 ;;
+            -a) arrival="$2"; shift 2 ;;
+            -u|--user) owner="$2"; shift 2 ;;
+            --) shift; break ;;
+            *)  break ;;
+        esac
+    done
+    [[ $# -gt 0 ]] || die "submit: no command given (put it after --)"
+    is_int "$prio" && is_int "$burst" && is_int "$mem" && is_int "$arrival" \
+        || die "submit: -p -b -m -a must be non-negative integers"
+    local cmd="$*"
+    [[ "$cmd" != *"|"* && "$cmd" != *$'\n'* ]] \
+        || die "submit: command must not contain '|' or newlines (wrap it in a script)"
+    local id
+    id=$(jt_add "$owner" "$cmd" "$prio" "$burst" "$mem" "$arrival") || die "submit failed"
+    echo "Submitted job $id"
+}
+
+cmd_ps() {
+    local all=0
+    [[ "$1" == "-a" ]] && all=1
+    printf '%-4s %-8s %-4s %-8s %-8s %-10s %-12s %-7s %-5s %s\n' \
+        ID OWNER PRIO BURST_MS MEM_KB ARRIVAL_MS STATE PID PART CMD
+    awk -F'|' -v all="$all" '
+        all || $8 != "TERMINATED" {
+            printf "%-4s %-8s %-4s %-8s %-8s %-10s %-12s %-7s %-5s %s\n",
+                   $1, $2, $4, $5, $6, $7, $8, $9, $10, $3
+        }' "$JOB_TABLE"
+}
+
+# runs under the lock for cmd_kill:
+# exit codes: 0=marked/killed, 2=not found, 3=already terminated
+_cmd_kill_locked() {
+    local id="$1" daemon_up="$2" row state pid kill_reason
+    row=$(jt_row "$id")
+    [[ -n "$row" ]] || return 2
+    IFS='|' read -r _ _ _ _ _ _ _ state pid _ _ _ kill_reason <<< "$row"
+    [[ "$state" != "TERMINATED" ]] || return 3
+
+    if [[ "$pid" != "-" ]]; then
+        sched_signal_tree KILL "$pid"
+    fi
+
+    if (( daemon_up )); then
+        if [[ "$kill_reason" != "USER" ]]; then
+            _jt_set_fields_locked "$id" "${JT_COL[kill_reason]}" USER || return 1
+        fi
+    else
+        _jt_set_fields_locked "$id" \
+            "${JT_COL[state]}" TERMINATED \
+            "${JT_COL[kill_reason]}" USER || return 1
+        ev_log "$id" KILL_USER "state_was=$state"
+    fi
+    return 0
+}
+
+_cmd_kill_fallback_locked() {
+    local id="$1" row state kill_reason
+    row=$(jt_row "$id")
+    [[ -n "$row" ]] || return 0
+    IFS='|' read -r _ _ _ _ _ _ _ state _ _ _ _ kill_reason <<< "$row"
+    if [[ "$state" != "TERMINATED" ]]; then
+        _jt_set_fields_locked "$id" \
+            "${JT_COL[state]}" TERMINATED \
+            "${JT_COL[kill_reason]}" USER || return 1
+        ev_log "$id" KILL_USER "state_was=$state"
+    fi
+}
+
+cmd_kill() {
+    local id="$1" daemon_up=0 rc=0
+    is_int "$id" || die "kill: need a numeric job id"
+    _daemon_pid >/dev/null && daemon_up=1
+
+    with_lock _cmd_kill_locked "$id" "$daemon_up"
+    rc=$?
+    case "$rc" in
+        0) ;;
+        2) die "kill: no such job $id" ;;
+        3) die "kill: job $id already terminated" ;;
+        *) die "kill: failed to mark job $id" ;;
+    esac
+
+    if (( daemon_up )); then
+        local tries=0 cur_state
+        while (( tries < 50 )); do
+            cur_state=$(jt_get "$id" state)
+            [[ "$cur_state" == "TERMINATED" ]] && break
+            if ! _daemon_pid >/dev/null; then
+                with_lock _cmd_kill_fallback_locked "$id"
+                break
+            fi
+            sleep 0.02
+            tries=$((tries + 1))
+        done
+    fi
+    echo "Killed job $id"
+}
+
+cmd_stat() {
+    if [[ -n "$1" ]]; then
+        JT_ID="$1" awk -F'|' '
+            BEGIN {
+                split("id owner cmd prio burst_ms mem_kb arrival_ms state pid part_id t_submit exit_code kill_reason", cols, " ")
+            }
+            $1 == ENVIRON["JT_ID"] {
+                for (i = 1; i <= 13; i++) printf "%-12s %s\n", cols[i], $i
+                found = 1
+                exit
+            }
+            END { if (!found) exit 1 }
+        ' "$JOB_TABLE" || die "stat: no such job $1"
+        echo "--- events ---"
+        JT_ID="$1" awk -F'|' '$2 == ENVIRON["JT_ID"]' "$EVENTS_LOG"
+    else
+        _rep_read_daemon_conf
+        echo "policy: $(<"$POLICY_FILE")   quantum: ${_REP_QUANTUM_MS}ms   slots: $_REP_SLOTS"
+        awk -F'|' '{ n[$8]++; t++ }
+            END { printf "total jobs: %d\n", t;
+                  for (s in n) printf "  %-12s %d\n", s, n[s] }' "$JOB_TABLE"
+    fi
+}
+
+cmd_policy() {
+    if [[ -z "$1" ]]; then
+        cat "$POLICY_FILE"
+        return
+    fi
+    [[ " $VALID_POLICIES " == *" $1 "* ]] || die "policy: choose one of: $VALID_POLICIES"
+    local tmp
+    tmp=$(mktemp "$RUNTIME/.policy.XXXXXX") || die "policy: failed to create temp file"
+    if printf '%s\n' "$1" > "$tmp" && mv "$tmp" "$POLICY_FILE"; then
+        echo "Policy set to $1"
+    else
+        rm -f "$tmp"
+        die "policy: failed to update $POLICY_FILE"
+    fi
+}
+
+cmd_stop() {
+    [[ -f "$PID_FILE" ]] || die "stop: scheduler is not running (no $PID_FILE)"
+    local pid; pid=$(<"$PID_FILE")
+    if is_int "$pid" && kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" || die "stop: failed to signal scheduler (pid $pid)"
+        local tries=0
+        while (( tries < 100 )) && kill -0 "$pid" 2>/dev/null; do
+            sleep 0.02
+            tries=$((tries + 1))
+        done
+        echo "Sent SIGTERM to scheduler (pid $pid)"
+    else
+        rm -f "$PID_FILE"
+        die "stop: stale pid file removed, scheduler was not running"
+    fi
+}
+
+jt_init
+case "$1" in
+    submit)  shift; cmd_submit "$@" ;;
+    ps)      shift; cmd_ps "$@" ;;
+    kill)    shift; cmd_kill "$@" ;;
+    stat)    shift; cmd_stat "$@" ;;
+    policy)  shift; cmd_policy "$@" ;;
+    stop)      cmd_stop ;;
+    start)     shift; sched_start "$@" ;;
+    gantt)     shift; rep_gantt "$@" ;;
+    dashboard) shift; rep_dashboard "$@" ;;
+    report)    shift; rep_metrics "$@" ;;
+    replay)    die "replay: not implemented yet (Phase 4)" ;;
+    help|-h|--help|"") usage ;;
+    *) usage; exit 1 ;;
+esac
