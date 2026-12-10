@@ -250,7 +250,9 @@ _mm_status_locked() {
                 if (s[n] > max_free) max_free = s[n]
             } else {
                 used_kb += s[n]
-                int_frag += (s[n] - r[n])
+                if (mode == "MFT" && s[n] > r[n]) {
+                    int_frag += (s[n] - r[n])
+                }
             }
         }
         END {
@@ -261,12 +263,13 @@ _mm_status_locked() {
                 "PART", "BASE_KB", "SIZE_KB", "STATUS", "JOB", "REQ_KB", "INT_FRAG_KB"
             for (i = 1; i <= n; i++) {
                 if (j[i] == "-") {
-                    st = "FREE"; jlbl = "-"; ifrag = 0
+                    st = "FREE"; jlbl = "-"; req_out = 0; ifrag = 0
                 } else {
-                    st = "USED"; jlbl = "J" j[i]; ifrag = s[i] - r[i]
+                    st = "USED"; jlbl = "J" j[i]; req_out = r[i]
+                    ifrag = (mode == "MFT" && s[i] > r[i] ? s[i] - r[i] : 0)
                 }
                 printf "  %-6s %-10d %-10d %-7s %-7s %-9d %d\n",
-                    p[i], b[i], s[i], st, jlbl, r[i], ifrag
+                    p[i], b[i], s[i], st, jlbl, req_out, ifrag
             }
             printf "Fragmentation: internal=%d KB | external=%d KB (free_blocks=%d, largest_free=%d KB)\n",
                 int_frag, ext_frag, n_free, max_free

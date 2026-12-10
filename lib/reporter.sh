@@ -417,15 +417,15 @@ _rep_render_dashboard_frame() {
                 printf "Jobs: total=%d  RUNNING=%d  STOPPED=%d  READY=%d  WAITING_MEM=%d  NEW=%d  TERMINATED=%d\n", \
                     total + 0, st["RUNNING"] + 0, st["STOPPED"] + 0, st["READY"] + 0, \
                     st["WAITING_MEM"] + 0, st["NEW"] + 0, st["TERMINATED"] + 0
-                printf "%-4s %-8s %-4s %-7s %-7s %-11s %-7s %-5s %-8s %s\n", \
-                    "ID", "OWNER", "PRIO", "BURST", "MEM_KB", "STATE", "PID", "PART", "EXIT/K", "CMD"
+                printf "%-4s %-8s %-4s %-7s %-7s %-7s %-11s %-7s %-5s %-8s %s\n", \
+                    "ID", "OWNER", "PRIO", "BURST", "MEM_KB", "ARR_MS", "STATE", "PID", "PART", "EXIT/K", "CMD"
                 shown = 0
                 for (i = 1; i <= total && shown < 10; i++) {
                     split(rows[i], f, "|")
                     if (f[8] != "TERMINATED") {
                         ex = (f[13] != "-" ? f[13] : f[12])
-                        printf "%-4s %-8s %-4s %-7s %-7s %-11s %-7s %-5s %-8s %s\n", \
-                            f[1], f[2], f[4], f[5], f[6], f[8], f[9], f[10], ex, substr(f[3], 1, 32)
+                        printf "%-4s %-8s %-4s %-7s %-7s %-7s %-11s %-7s %-5s %-8s %s\n", \
+                            f[1], f[2], f[4], f[5], f[6], f[7], f[8], f[9], f[10], ex, f[3]
                         shown++
                     }
                 }
@@ -435,8 +435,8 @@ _rep_render_dashboard_frame() {
                     split(rows[i], f, "|")
                     if (f[8] == "TERMINATED") {
                         ex = (f[13] != "-" ? f[13] : f[12])
-                        printf "%-4s %-8s %-4s %-7s %-7s %-11s %-7s %-5s %-8s %s\n", \
-                            f[1], f[2], f[4], f[5], f[6], f[8], f[9], f[10], ex, substr(f[3], 1, 32)
+                        printf "%-4s %-8s %-4s %-7s %-7s %-7s %-11s %-7s %-5s %-8s %s\n", \
+                            f[1], f[2], f[4], f[5], f[6], f[7], f[8], f[9], f[10], ex, f[3]
                         shown++
                     }
                 }

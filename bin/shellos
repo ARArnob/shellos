@@ -15,7 +15,7 @@ usage() {
     cat <<'USAGE'
 ShellOS - user-space batch operating layer in Bash
 
-  shellos submit [-p PRIO] [-b BURST_MS] [-m MEM_KB] [-a ARRIVAL_MS] [-u USER] -- CMD [ARGS...]
+  shellos submit [-n NAME] [-p PRIO] [-b BURST_MS] [-m MEM_KB] [-a ARRIVAL_MS] [-u USER] -- CMD [ARGS...]
   shellos ps [-a]            list jobs (default hides TERMINATED, -a shows all)
   shellos kill ID            kill a job
   shellos stat [ID]          one job with its events, or an overall summary
@@ -46,21 +46,41 @@ _daemon_pid() {
 }
 
 cmd_submit() {
-    local prio=5 burst=5000 mem=32768 arrival=0 owner="${USER:-$(id -un)}"
+    local prio=5 burst=5000 mem=32768 arrival=0 owner="${USER:-$(id -un)}" name=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            -p) prio="$2";    shift 2 ;;
-            -b) burst="$2";   shift 2 ;;
-            -m) mem="$2";     shift 2 ;;
-            -a) arrival="$2"; shift 2 ;;
-            -u|--user) owner="$2"; shift 2 ;;
-            --) shift; break ;;
-            *)  break ;;
+            -n|--name)
+                [[ $# -ge 2 ]] || die "submit: $1 requires a value"
+                name="$2"; shift 2 ;;
+            -p)
+                [[ $# -ge 2 ]] || die "submit: -p requires a non-negative integer"
+                prio="$2"; shift 2 ;;
+            -b)
+                [[ $# -ge 2 ]] || die "submit: -b requires a non-negative integer"
+                burst="$2"; shift 2 ;;
+            -m)
+                [[ $# -ge 2 ]] || die "submit: -m requires a positive integer"
+                mem="$2"; shift 2 ;;
+            -a)
+                [[ $# -ge 2 ]] || die "submit: -a requires a non-negative integer"
+                arrival="$2"; shift 2 ;;
+            -u|--user)
+                [[ $# -ge 2 ]] || die "submit: $1 requires a value"
+                owner="$2"; shift 2 ;;
+            --)
+                shift; break ;;
+            -*)
+                die "submit: unknown option '$1' (put command after --)" ;;
+            *)
+                break ;;
         esac
     done
     [[ $# -gt 0 ]] || die "submit: no command given (put it after --)"
     is_int "$prio" && is_int "$burst" && is_int "$mem" && is_int "$arrival" \
         || die "submit: -p -b -m -a must be non-negative integers"
+    (( mem > 0 )) || die "submit: -m must be > 0"
+    [[ "$owner" != *"|"* && "$owner" != *$'\n'* ]] \
+        || die "submit: owner must not contain '|' or newlines"
     local cmd="$*"
     [[ "$cmd" != *"|"* && "$cmd" != *$'\n'* ]] \
         || die "submit: command must not contain '|' or newlines (wrap it in a script)"
