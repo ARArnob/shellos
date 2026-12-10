@@ -20,7 +20,8 @@ ShellOS - user-space batch operating layer in Bash
   shellos kill ID            kill a job
   shellos stat [ID]          one job with its events, or an overall summary
   shellos policy [NAME]      show or set policy: fcfs | sjf | priority | rr
-  shellos start [OPTS]       run the scheduler daemon ([-s SLOTS] [-q QUANTUM_MS] [-p POLICY] [-d])
+  shellos start [OPTS]       run the scheduler daemon ([-s SLOTS] [-q QUANTUM_MS] [-p POLICY] [-d]
+                             [--mm-mode MFT|MVT] [--mm-fit first|best|worst] [--mm-sizes CSV])
   shellos stop               stop the scheduler daemon
   shellos gantt [--width N]  ASCII Gantt chart of job execution from events.log
   shellos dashboard [OPTS]   live system dashboard (--once, -i SEC, -n COUNT)

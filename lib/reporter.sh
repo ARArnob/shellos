@@ -592,8 +592,179 @@ rep_dashboard() {
 # SECTION 2: METRICS — Raju (rep_metrics)
 # ==============================================================================
 
+_rep_bc_norm() {
+    local v="$1"
+    [[ "$v" == .* ]] && v="0$v"
+    printf '%s' "$v"
+}
+
 # rep_metrics: per-job and average WT/TAT/RT from events.log via bc.
 rep_metrics() {
-    echo "rep_metrics: not implemented yet (assigned to Raju per CONTRACT.md)" >&2
-    return 1
+    if [[ ! -s "$EVENTS_LOG" ]]; then
+        echo "No events recorded in $EVENTS_LOG."
+        return 0
+    fi
+    command -v bc >/dev/null 2>&1 || {
+        echo "rep_metrics: 'bc' is required but not installed" >&2
+        return 1
+    }
+
+    local extracted
+    extracted=$(awk -F'|' '
+        NF >= 3 {
+            ts = $1 + 0
+            jid = $2
+            ev = $3
+            det = (NF >= 4 ? $4 : "")
+
+            if (!(jid in seen)) {
+                seen[jid] = 1
+                jobs[++n_jobs] = jid
+                run_time[jid] = 0
+            }
+
+            if (ev == "SUBMIT") {
+                arr_off = 0
+                if (det ~ /arrival_ms=[0-9]+/) {
+                    arr_str = det
+                    sub(/^.*arrival_ms=/, "", arr_str)
+                    sub(/[^0-9].*$/, "", arr_str)
+                    arr_off = arr_str + 0
+                }
+                arrival[jid] = ts + arr_off
+                if (min_arr == "" || arrival[jid] < min_arr) min_arr = arrival[jid]
+            } else if (ev == "START") {
+                if (!(jid in first_start)) first_start[jid] = ts
+                run_start[jid] = ts
+                is_run[jid] = 1
+            } else if (ev == "STOP") {
+                if (is_run[jid]) {
+                    run_time[jid] += (ts - run_start[jid])
+                    is_run[jid] = 0
+                }
+            } else if (ev == "CONT") {
+                run_start[jid] = ts
+                is_run[jid] = 1
+            } else if (ev == "END" || ev == "KILL_USER" || ev == "KILL_MEM") {
+                if (is_run[jid]) {
+                    run_time[jid] += (ts - run_start[jid])
+                    is_run[jid] = 0
+                }
+                t_fin[jid] = ts
+                outcome[jid] = (ev == "END" && det != "" ? ev " " det : ev)
+            }
+        }
+        END {
+            if (n_jobs == 0) exit 0
+            for (i = 2; i <= n_jobs; i++) {
+                cur = jobs[i]
+                k = i - 1
+                while (k >= 1 && (jobs[k] + 0) > (cur + 0)) {
+                    jobs[k + 1] = jobs[k]
+                    k--
+                }
+                jobs[k + 1] = cur
+            }
+            for (i = 1; i <= n_jobs; i++) {
+                jid = jobs[i]
+                arr = (jid in arrival ? arrival[jid] : "-")
+                rel = (jid in arrival && min_arr != "" ? arrival[jid] - min_arr : "-")
+                fs  = (jid in first_start ? first_start[jid] : "-")
+                fin = (jid in t_fin ? t_fin[jid] : "-")
+                out = (jid in outcome ? outcome[jid] : "ACTIVE")
+                printf "%s|%s|%s|%s|%s|%d|%s\n", jid, out, arr, fs, fin, run_time[jid] + 0, rel
+            }
+        }
+    ' "$EVENTS_LOG")
+
+    if [[ -z "$extracted" ]]; then
+        echo "No jobs recorded in $EVENTS_LOG."
+        return 0
+    fi
+
+    local -a jids=() outcomes=() arrs=() starts=() fins=() runs=() rel_arrs=()
+    local jid out arr fs fin run rel
+    while IFS='|' read -r jid out arr fs fin run rel; do
+        jids+=("$jid")
+        outcomes+=("$out")
+        arrs+=("$arr")
+        starts+=("$fs")
+        fins+=("$fin")
+        runs+=("$run")
+        rel_arrs+=("$rel")
+    done <<< "$extracted"
+
+    local bc_script=""
+    bc_script+="sum_rt=0; n_rt=0; sum_tat=0; sum_wt=0; n_done=0"$'\n'
+
+    local i n="${#jids[@]}"
+    local -a has_rt=() has_done=()
+    for (( i = 0; i < n; i++ )); do
+        if [[ "${arrs[$i]}" != "-" && "${starts[$i]}" != "-" ]]; then
+            has_rt[$i]=1
+            bc_script+="rt = (${starts[$i]} - ${arrs[$i]}); if (rt < 0) rt = 0; rt; sum_rt += rt; n_rt += 1"$'\n'
+        else
+            has_rt[$i]=0
+        fi
+        if [[ "${arrs[$i]}" != "-" && "${fins[$i]}" != "-" ]]; then
+            has_done[$i]=1
+            bc_script+="tat = (${fins[$i]} - ${arrs[$i]}); if (tat < 0) tat = 0; wt = (tat - ${runs[$i]}); if (wt < 0) wt = 0; tat; wt; sum_tat += tat; sum_wt += wt; n_done += 1"$'\n'
+        else
+            has_done[$i]=0
+        fi
+    done
+
+    bc_script+="scale=2"$'\n'
+    bc_script+="avg_rt = 0; if (n_rt > 0) avg_rt = sum_rt / n_rt; avg_rt"$'\n'
+    bc_script+="avg_tat = 0; if (n_done > 0) avg_tat = sum_tat / n_done; avg_tat"$'\n'
+    bc_script+="avg_wt = 0; if (n_done > 0) avg_wt = sum_wt / n_done; avg_wt"$'\n'
+
+    local -a bc_vals=()
+    mapfile -t bc_vals < <(printf '%s' "$bc_script" | bc)
+
+    local idx=0 rt_val tat_val wt_val run_val n_rt_cnt=0 n_done_cnt=0
+    echo "=== ShellOS Performance Metrics ==="
+    printf '%-4s %-16s %-8s %-8s %-8s %-8s %s\n' \
+        "ID" "OUTCOME" "ARR(ms)" "RT(ms)" "TAT(ms)" "WT(ms)" "RUN(ms)"
+    for (( i = 0; i < n; i++ )); do
+        rt_val="-"
+        tat_val="-"
+        wt_val="-"
+        run_val="${runs[$i]}"
+        if (( has_rt[i] )); then
+            rt_val="${bc_vals[$idx]}"
+            idx=$((idx + 1))
+            n_rt_cnt=$((n_rt_cnt + 1))
+        fi
+        if (( has_done[i] )); then
+            tat_val="${bc_vals[$idx]}"
+            wt_val="${bc_vals[$((idx + 1))]}"
+            idx=$((idx + 2))
+            n_done_cnt=$((n_done_cnt + 1))
+        else
+            run_val="-"
+        fi
+        printf '%-4s %-16s %-8s %-8s %-8s %-8s %s\n' \
+            "${jids[$i]}" "${outcomes[$i]}" "${rel_arrs[$i]}" "$rt_val" "$tat_val" "$wt_val" "$run_val"
+    done
+
+    local avg_rt avg_tat avg_wt
+    avg_rt=$(_rep_bc_norm "${bc_vals[$idx]}")
+    avg_tat=$(_rep_bc_norm "${bc_vals[$((idx + 1))]}")
+    avg_wt=$(_rep_bc_norm "${bc_vals[$((idx + 2))]}")
+
+    echo "---"
+    printf 'Completed jobs: %d/%d (RT samples: %d)\n' "$n_done_cnt" "$n" "$n_rt_cnt"
+    if (( n_rt_cnt > 0 )); then
+        printf 'Avg RT:  %s ms\n' "$avg_rt"
+    else
+        echo "Avg RT:  -"
+    fi
+    if (( n_done_cnt > 0 )); then
+        printf 'Avg TAT: %s ms\n' "$avg_tat"
+        printf 'Avg WT:  %s ms\n' "$avg_wt"
+    else
+        echo "Avg TAT: -"
+        echo "Avg WT:  -"
+    fi
 }
