@@ -20,6 +20,7 @@ Where the plan was silent, the decision is marked **[clarified]**.
 | `events.log` | Append-only history, the only source of timing numbers |
 | `policy` | Active policy name (the daemon re-reads it every loop) |
 | `daemon.conf` | **[clarified]** Persisted active `SLOTS` and `QUANTUM_MS` written on `shellos start` |
+| `mem.conf`, `mem_blocks.db`, `.mem.lock` | **[clarified]** Persisted `lib/memmgr.sh` state and dedicated `flock` file (fd `7`) |
 | `scheduler.pid` | Daemon PID, used by `shellos stop` |
 | `.lock` | flock file for the binary lock |
 | `slots.fifo` | Counting semaphore, one byte per free CPU slot |
@@ -34,7 +35,7 @@ id|owner|cmd|prio|burst_ms|mem_kb|arrival_ms|state|pid|part_id|t_submit|exit_cod
 - States: `NEW`, `WAITING_MEM`, `READY`, `RUNNING`, `STOPPED`, `TERMINATED`
 - Unset fields hold `-`
 - Lower `prio` number means higher priority
-- `cmd` must not contain `|` or a newline (submit rejects it)
+- `cmd` must not contain `|` or a newline (submit rejects it); **[clarified]** `submit` also rejects whitespace in individual arguments (`wrap it in a script`) and resolves leading relative `/` paths against `$PWD`
 - **[clarified]** `arrival_ms` is an offset from `t_submit`, so absolute arrival = `t_submit + arrival_ms`
 - **[clarified]** `kill_reason` is `-`, `USER` or `MEM`. A job that exits non-zero with no kill reason is "failed"
 - **[clarified]** `exit_code` is the process's exit status once it has terminated
@@ -45,7 +46,7 @@ id|owner|cmd|prio|burst_ms|mem_kb|arrival_ms|state|pid|part_id|t_submit|exit_cod
 timestamp_ms|job_id|event|detail
 ```
 
-Events: `SUBMIT`, `ADMIT`, `WAIT_MEM`, `START`, `STOP`, `CONT`, `END`, `KILL_USER`, `KILL_MEM`
+Events: `SUBMIT`, `ADMIT`, `WAIT_MEM`, `START`, `STOP`, `CONT`, `END`, `KILL_USER`, `KILL_MEM`, `KILL_STOP`
 
 **[clarified]** Detail conventions, so the reporter can rely on them:
 
@@ -55,13 +56,14 @@ Events: `SUBMIT`, `ADMIT`, `WAIT_MEM`, `START`, `STOP`, `CONT`, `END`, `KILL_USE
 | `ADMIT` | `part=<part_id>` |
 | `START` | `pid=<pid>` |
 | `END` | `exit=<code>` |
-| `KILL_USER`, `KILL_MEM` | free text |
+| `KILL_USER`, `KILL_MEM`, `KILL_STOP` | free text |
 
 **[clarified]** Metric formulas (all from the log):
 - arrival = SUBMIT timestamp + `arrival_ms`
 - response = first `START` - arrival
 - turnaround = (`END` or `KILL_*`) - arrival
 - waiting = turnaround - total running time, where running time = sum of intervals from `START`/`CONT` to the next `STOP`/`END`/`KILL_*`
+- **[clarified]** `KILL_STOP` events (logged when `shellos stop` terminates active jobs) are displayed by `rep_metrics` but excluded from `Avg RT`, `Avg TAT`, and `Avg WT` averages so clean shutdowns do not skew benchmark results.
 
 ## 5. Function signatures
 
@@ -73,6 +75,7 @@ Events: `SUBMIT`, `ADMIT`, `WAIT_MEM`, `START`, `STOP`, `CONT`, `END`, `KILL_USE
 | | `sem_acquire` / `sem_release` | Take or return a token. `sem_acquire` blocks |
 | | `sem_try_acquire [timeout_s]` | **[clarified]** Non-blocking (`0`, default) or timed token acquisition |
 | | `sem_destroy` | Close fd 8 and delete the fifo |
+| | `is_shellos_pid <pid> [subcmd]` | **[clarified]** Verify non-zombie `/proc/<pid>/stat` and `shellos` `/proc/<pid>/cmdline` |
 | `lib/jobtable.sh` | `jt_init` | Create runtime dirs and files |
 | | `jt_add <owner> <cmd> <prio> <burst> <mem> <arr>` | Insert job as `NEW`, log `SUBMIT`, echo job id |
 | | `jt_get <id> <field>` | One field by column name |
@@ -80,7 +83,9 @@ Events: `SUBMIT`, `ADMIT`, `WAIT_MEM`, `START`, `STOP`, `CONT`, `END`, `KILL_USE
 | | `jt_set_fields <id> <f> <v> [...]` | **[clarified]** Atomic multi-field update in a single locked pass |
 | | `jt_ids [STATE]` | **[clarified]** Ids, optionally only one state |
 | | `jt_row <id>` | **[clarified]** Raw row |
-| | `ev_log <id> <event> [detail]` | Append a timestamped event |
+| | `jt_recover_interrupted <id>` | **[clarified]** Mark crashed `RUNNING`/`STOPPED` job `TERMINATED` (`KILL_USER`) |
+| | `jt_reset_to_new <id>` | **[clarified]** Reset unstarted `READY` job back to `NEW` on recovery |
+| | `ev_log <id> <event> [detail] [ts_ms]` | Append a timestamped event (**[clarified]** optional 4th `ts_ms` arg syncs `SUBMIT` with `t_submit`) |
 | `lib/memmgr.sh` | `mm_init <MFT\|MVT> <first\|best\|worst> <sizes_csv>` | MFT: sizes are the fixed partitions. MVT: first size is total memory |
 | | `mm_alloc <job_id> <mem_kb>` | On fit, echo `part_id\|limit_kb` and return 0. Return 1 if nothing fits |
 | | `mm_free <job_id>` | Release (MVT merges neighbours) |
@@ -97,8 +102,9 @@ Events: `SUBMIT`, `ADMIT`, `WAIT_MEM`, `START`, `STOP`, `CONT`, `END`, `KILL_USE
 2. Launch jobs as `( ulimit -v "$kb"; exec "$@" ) &` so `$!` is the real program's PID.
 3. Do not `wait` on a stopped PID. Poll `/proc/<pid>/stat` (state `Z` or missing), then `wait` for the exit code.
 4. CPU-bound jobs for every timing test. `sleep` only for the hung-job `kill` demo.
-5. Memory-stress jobs print `SHELLOS_OOM` to STDERR when the limit is hit; the scheduler logs `KILL_MEM`.
-6. The daemon traps `EXIT`, `SIGINT`, `SIGTERM`: kill children, `sem_destroy`, remove `scheduler.pid`.
+5. Memory-stress jobs print `SHELLOS_OOM` to STDERR when the limit is hit; **[clarified]** the scheduler also detects `Cannot allocate memory`, `xrealloc`, or exit code `134` (`SIGABRT`) and logs `KILL_MEM`.
+6. The daemon traps `EXIT`, `SIGINT`, `SIGTERM`: kill children (**[clarified]** logging `KILL_STOP`), `sem_destroy`, remove `scheduler.pid`.
 7. **[clarified]** `now_ms` uses `$EPOCHREALTIME` (bash 5) and falls back to `date +%s%3N`, so bash 4 works too.
 8. Policy changes are not logged to `events.log` (the plan's event list has no policy event).
 9. **[clarified]** On `x86_64` Bash 5.2, `ulimit -v` requires `>= 12288` KB for `bash` startup (CLI default `MEM_KB=32768`), so MFT/MVT tests should use realistic partition sizes `>= 12288` KB (e.g. `32768` KB).
+10. **[clarified]** Round-Robin preemption (`SIGSTOP`/`SIGCONT` + `POLL_MS=50ms`) adds ~45–70 ms context-switch overhead per switch; `shellos replay` accounts for this explicitly rather than failing on expected switch overhead.

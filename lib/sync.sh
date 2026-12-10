@@ -84,7 +84,7 @@ is_shellos_pid() {
     esac
 
     local cmdline=""
-    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+    cmdline=$({ tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null) || return 1
     [[ -n "$cmdline" ]] || return 1
     [[ "$cmdline" =~ (^|[[:space:]/])shellos([[:space:]]|$) ]] || return 1
     if [[ -n "$subcmd" ]]; then

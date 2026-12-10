@@ -5,21 +5,25 @@ ShellOS is a Bash 4+ user-space batch operating layer on Linux (`bin/shellos`, `
 Always follow `CONTRACT.md` for schemas, event names/details, metric formulas, and function signatures.
 
 ## Mandatory Engineering Rules
-1. Launch real jobs as `( ulimit -v "$kb"; exec "$@" ) &` so `$!` is the actual program PID.
+1. Launch real jobs as `( ulimit -v "$kb"; exec "$@" ) &` so `$!` is the actual program PID (and ensure `ulimit -v >= 12288` KB on `x86_64` Bash 5.2; CLI default `MEM_KB=32768`).
 2. Never call blocking `wait` on a `SIGSTOP`ped PID; poll `/proc/<pid>/stat` (for state `Z` or missing PID) and call `wait` only after termination.
-3. Use CPU-bound busy loops (`tests/sample_jobs/cpu_job.sh`) for timing tests; keep `sleep` (`hang_job.sh`) only for `kill` / hang demos.
-4. Daemon traps `EXIT`, `SIGINT`, `SIGTERM` must terminate active children, call `sem_destroy`, and remove `scheduler.pid`.
+3. Use CPU-bound busy loops (`tests/sample_jobs/cpu_job.sh`) for timing tests; keep `sleep` (`hang_job.sh`) only for `kill` / hang demos. Note measured Round-Robin context-switch overhead is ~45–70 ms per switch (`SIGSTOP`/`SIGCONT` + `POLL_MS=50ms`).
+4. Daemon traps `EXIT`, `SIGINT`, `SIGTERM` must terminate active children (`KILL_STOP`), call `sem_destroy`, and remove `scheduler.pid`.
 5. Keep `now_ms` compatible with Bash 4+ (`$EPOCHREALTIME` with `date +%s%3N` fallback).
+6. In `cmd_submit`, reject any argument containing whitespace (`wrap it in a script`) and resolve relative command paths containing `/` against `$PWD`.
 
 ## Implemented Components & Status
-- **Phase 1 Fixes (Done)**:
-  - `lib/sync.sh`: non-blocking/timed `sem_try_acquire` prevents daemon deadlock when all CPU slots are busy.
-  - `lib/jobtable.sh`: `$COUNTER_FILE` initialized inside `_jt_add_locked`, single `ts=$(now_ms)` shared between `job_table.db` and `SUBMIT` in `events.log`, `ENVIRON[...]` used for all `awk` parameter passing, plus `jt_set_fields` for atomic multi-field updates.
-  - `bin/shellos`: atomic `POLICY_FILE` updates (`mktemp` + `mv`), single-pass `awk` in `cmd_stat`, daemon-reconciled `cmd_kill` (safe on `RUNNING` and `STOPPED` jobs without leaking slots/partitions or stranding child trees), and default `MEM_KB=32768` (safe above `x86_64` Bash 5.2's ~12 MB startup VSZ).
-- **Phase 2 Scheduler & Arnob Display Views (Done)**:
-  - `lib/scheduler.sh` & `shellos start`: supports `fcfs`, `sjf`, `priority`, and preemptive `rr` (`SIGSTOP`/`SIGCONT`), arrival-time offsets, `/proc/<pid>/stat` polling, `SHELLOS_OOM` (`KILL_MEM`) detection, `EXIT`/`SIGINT`/`SIGTERM` cleanup, `$RUNTIME/daemon.conf` persistence, and `mm_*` fallback stubs until `lib/memmgr.sh` is added.
-  - `lib/reporter.sh` & `bin/shellos` (`gantt`, `dashboard`, `report`): two-section layout with Arnob's `rep_gantt` and `rep_dashboard` implemented, plus Raju's `rep_metrics` placeholder stub (exits `1`).
-- **Remaining (Raju)**: `lib/memmgr.sh` (`mm_init`, `mm_alloc`, `mm_free`, `mm_status`), `rep_metrics` in `lib/reporter.sh`, `shellos replay`, and `tests/*`.
+- **Core, Sync & Job Table (Done)**:
+  - `lib/sync.sh`: `with_lock`, `sem_*`, non-blocking/timed `sem_try_acquire`, and `/proc/<pid>/cmdline` `is_shellos_pid` verification.
+  - `lib/jobtable.sh`: atomic `$COUNTER_FILE` init inside `_jt_add_locked`, single `ts=$(now_ms)` shared between `job_table.db` and `SUBMIT` (`ev_log` optional 4th `ts_ms` arg), `ENVIRON[...]` for `awk`, `jt_set_fields`, plus `jt_recover_interrupted` and `jt_reset_to_new`.
+- **Scheduler & Crash Recovery (Done)**:
+  - `lib/scheduler.sh`: `fcfs`, `sjf`, `priority`, and preemptive `rr` (`SIGSTOP`/`SIGCONT`), arrival-time offsets, `/proc/<pid>/stat` polling, generic OOM (`KILL_MEM`) detection (`SHELLOS_OOM`, `Cannot allocate memory`, `xrealloc`, or exit `134`), `KILL_STOP` on daemon stop, `kill -9` crash recovery (verifying `/proc/<pid>/cmdline` before killing leftover `RUNNING`/`STOPPED` PIDs and resetting `READY` to `NEW`), `$RUNTIME/daemon.conf` persistence, and `mm_*` fallback stubs.
+- **Memory Manager & CLI (Done)**:
+  - `lib/memmgr.sh`: `mm_init`, `mm_alloc`, `mm_free`, and `mm_status` (`MFT`/`MVT`, `first`/`best`/`worst`, neighbor coalescing, internal/external fragmentation) backed by `$RUNTIME/mem.conf`, `$RUNTIME/mem_blocks.db`, and `$RUNTIME/.mem.lock` (fd `7`).
+  - `bin/shellos`: `start` (`--preset demo`, `--mm-*`), `stop`, `stat`/`status`, `submit` (`-n`, `-p`, `-b`, `-m`, `-a`, `-u`, `--`), `ps`, `kill`, `policy`, `mem`, `dashboard`, `gantt`, `report`, and `replay` (single-policy + `--compare`).
+- **Reporter & Tests (Done)**:
+  - `lib/reporter.sh`: two-section layout with `rep_gantt`, `rep_dashboard`, and `bc`-based `rep_metrics` (excluding `KILL_STOP` shutdowns from average `RT`/`TAT`/`WT`).
+  - `tests/`: `test_concurrency.sh`, `test_memmgr.sh`, `test_policies.sh`, and `run_replay.sh` all implemented and verified.
 
 ## Workflow
 - Always present a concise plan before editing multiple files.

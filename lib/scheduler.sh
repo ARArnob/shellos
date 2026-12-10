@@ -609,7 +609,7 @@ _sched_is_job_pid_alive() {
     _sched_is_dead_state "$_SCHED_PROC_STATE" && return 1
 
     local cmdline=""
-    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+    cmdline=$({ tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null) || return 1
     [[ -n "$cmdline" ]] || return 1
 
     local -a args=()
