@@ -134,3 +134,48 @@ jt_set_fields() {
 jt_set() {
     jt_set_fields "$1" "$2" "$3"
 }
+
+_jt_recover_interrupted_locked() {
+    local id="$1" row state
+    row=$(jt_row "$id")
+    [[ -n "$row" ]] || return 0
+    IFS='|' read -r _ _ _ _ _ _ _ state _ _ _ _ _ <<< "$row"
+    if [[ "$state" == "RUNNING" || "$state" == "STOPPED" ]]; then
+        _jt_set_fields_locked "$id" \
+            "${JT_COL[state]}" TERMINATED \
+            "${JT_COL[exit_code]}" - \
+            "${JT_COL[kill_reason]}" USER || return 1
+        ev_log "$id" KILL_USER "crash_recovery state_was=$state"
+    fi
+}
+
+# jt_recover_interrupted <id>: mark a crashed RUNNING/STOPPED job TERMINATED.
+jt_recover_interrupted() {
+    with_lock _jt_recover_interrupted_locked "$1"
+}
+
+_jt_reset_to_new_locked() {
+    local id="$1" row state kill_reason
+    row=$(jt_row "$id")
+    [[ -n "$row" ]] || return 0
+    IFS='|' read -r _ _ _ _ _ _ _ state _ _ _ _ kill_reason <<< "$row"
+    [[ "$state" == "READY" ]] || return 0
+    if [[ "$kill_reason" == "USER" ]]; then
+        _jt_set_fields_locked "$id" \
+            "${JT_COL[state]}" TERMINATED \
+            "${JT_COL[exit_code]}" - \
+            "${JT_COL[part_id]}" - \
+            "${JT_COL[kill_reason]}" USER || return 1
+        ev_log "$id" KILL_USER "crash_recovery state_was=READY"
+    else
+        _jt_set_fields_locked "$id" \
+            "${JT_COL[state]}" NEW \
+            "${JT_COL[part_id]}" - \
+            "${JT_COL[pid]}" - || return 1
+    fi
+}
+
+# jt_reset_to_new <id>: reset an unstarted READY job back to NEW on recovery.
+jt_reset_to_new() {
+    with_lock _jt_reset_to_new_locked "$1"
+}

@@ -82,7 +82,7 @@ rep_gantt() {
     function end_symbol(reason) {
         if (reason == "STOP") return "*"
         if (reason == "END") return "|"
-        if (reason == "KILL_USER" || reason == "KILL_MEM") return "!"
+        if (reason == "KILL_USER" || reason == "KILL_MEM" || reason == "KILL_STOP") return "!"
         if (reason == "OPEN") return ">"
         return "|"
     }
@@ -170,7 +170,7 @@ rep_gantt() {
             }
             open_start[jid] = ts
             is_open[jid] = 1
-        } else if (ev == "END" || ev == "KILL_USER" || ev == "KILL_MEM") {
+        } else if (ev == "END" || ev == "KILL_USER" || ev == "KILL_MEM" || ev == "KILL_STOP") {
             final_ev[jid] = ev
             final_det[jid] = det
             if (is_open[jid]) {
@@ -354,7 +354,7 @@ rep_gantt() {
                 c1 = clamp(int((g_t1[i] - t_min) * W / span), 0, W - 1)
                 c2 = (g_t2[i] == t_max ? W - 1 : clamp(int((g_t2[i] - t_min) * W / span), c1, W - 1))
                 for (c = c1; c <= c2; c++) j_grid[c] = "."
-                if (g_end[i] == "KILL_USER" || g_end[i] == "KILL_MEM") {
+                if (g_end[i] == "KILL_USER" || g_end[i] == "KILL_MEM" || g_end[i] == "KILL_STOP") {
                     j_grid[c2] = "!"
                 }
             }
@@ -386,7 +386,7 @@ _rep_render_dashboard_frame() {
     local d_status="STOPPED" dpid=""
     if [[ -f "$PID_FILE" ]]; then
         dpid=$(<"$PID_FILE") 2>/dev/null || dpid=""
-        if [[ "$dpid" =~ ^[0-9]+$ ]] && kill -0 "$dpid" 2>/dev/null; then
+        if is_shellos_pid "$dpid" start; then
             d_status="RUNNING (pid $dpid)"
         else
             d_status="STOPPED (stale pid)"
@@ -645,13 +645,14 @@ rep_metrics() {
             } else if (ev == "CONT") {
                 run_start[jid] = ts
                 is_run[jid] = 1
-            } else if (ev == "END" || ev == "KILL_USER" || ev == "KILL_MEM") {
+            } else if (ev == "END" || ev == "KILL_USER" || ev == "KILL_MEM" || ev == "KILL_STOP") {
                 if (is_run[jid]) {
                     run_time[jid] += (ts - run_start[jid])
                     is_run[jid] = 0
                 }
                 t_fin[jid] = ts
                 outcome[jid] = (ev == "END" && det != "" ? ev " " det : ev)
+                excl[jid] = (ev == "KILL_STOP" ? 1 : 0)
             }
         }
         END {
@@ -672,7 +673,7 @@ rep_metrics() {
                 fs  = (jid in first_start ? first_start[jid] : "-")
                 fin = (jid in t_fin ? t_fin[jid] : "-")
                 out = (jid in outcome ? outcome[jid] : "ACTIVE")
-                printf "%s|%s|%s|%s|%s|%d|%s\n", jid, out, arr, fs, fin, run_time[jid] + 0, rel
+                printf "%s|%s|%s|%s|%s|%d|%s|%d\n", jid, out, arr, fs, fin, run_time[jid] + 0, rel, excl[jid] + 0
             }
         }
     ' "$EVENTS_LOG")
@@ -682,9 +683,9 @@ rep_metrics() {
         return 0
     fi
 
-    local -a jids=() outcomes=() arrs=() starts=() fins=() runs=() rel_arrs=()
-    local jid out arr fs fin run rel
-    while IFS='|' read -r jid out arr fs fin run rel; do
+    local -a jids=() outcomes=() arrs=() starts=() fins=() runs=() rel_arrs=() excls=()
+    local jid out arr fs fin run rel ex
+    while IFS='|' read -r jid out arr fs fin run rel ex; do
         jids+=("$jid")
         outcomes+=("$out")
         arrs+=("$arr")
@@ -692,6 +693,7 @@ rep_metrics() {
         fins+=("$fin")
         runs+=("$run")
         rel_arrs+=("$rel")
+        excls+=("$ex")
     done <<< "$extracted"
 
     local bc_script=""
@@ -702,13 +704,21 @@ rep_metrics() {
     for (( i = 0; i < n; i++ )); do
         if [[ "${arrs[$i]}" != "-" && "${starts[$i]}" != "-" ]]; then
             has_rt[$i]=1
-            bc_script+="rt = (${starts[$i]} - ${arrs[$i]}); if (rt < 0) rt = 0; rt; sum_rt += rt; n_rt += 1"$'\n'
+            if (( excls[i] )); then
+                bc_script+="rt = (${starts[$i]} - ${arrs[$i]}); if (rt < 0) rt = 0; rt"$'\n'
+            else
+                bc_script+="rt = (${starts[$i]} - ${arrs[$i]}); if (rt < 0) rt = 0; rt; sum_rt += rt; n_rt += 1"$'\n'
+            fi
         else
             has_rt[$i]=0
         fi
         if [[ "${arrs[$i]}" != "-" && "${fins[$i]}" != "-" ]]; then
             has_done[$i]=1
-            bc_script+="tat = (${fins[$i]} - ${arrs[$i]}); if (tat < 0) tat = 0; wt = (tat - ${runs[$i]}); if (wt < 0) wt = 0; tat; wt; sum_tat += tat; sum_wt += wt; n_done += 1"$'\n'
+            if (( excls[i] )); then
+                bc_script+="tat = (${fins[$i]} - ${arrs[$i]}); if (tat < 0) tat = 0; wt = (tat - ${runs[$i]}); if (wt < 0) wt = 0; tat; wt"$'\n'
+            else
+                bc_script+="tat = (${fins[$i]} - ${arrs[$i]}); if (tat < 0) tat = 0; wt = (tat - ${runs[$i]}); if (wt < 0) wt = 0; tat; wt; sum_tat += tat; sum_wt += wt; n_done += 1"$'\n'
+            fi
         else
             has_done[$i]=0
         fi
@@ -722,7 +732,7 @@ rep_metrics() {
     local -a bc_vals=()
     mapfile -t bc_vals < <(printf '%s' "$bc_script" | bc)
 
-    local idx=0 rt_val tat_val wt_val run_val n_rt_cnt=0 n_done_cnt=0
+    local idx=0 rt_val tat_val wt_val run_val n_rt_cnt=0 n_done_cnt=0 n_excl_cnt=0
     echo "=== ShellOS Performance Metrics ==="
     printf '%-4s %-16s %-8s %-8s %-8s %-8s %s\n' \
         "ID" "OUTCOME" "ARR(ms)" "RT(ms)" "TAT(ms)" "WT(ms)" "RUN(ms)"
@@ -734,13 +744,17 @@ rep_metrics() {
         if (( has_rt[i] )); then
             rt_val="${bc_vals[$idx]}"
             idx=$((idx + 1))
-            n_rt_cnt=$((n_rt_cnt + 1))
+            (( ! excls[i] )) && n_rt_cnt=$((n_rt_cnt + 1))
         fi
         if (( has_done[i] )); then
             tat_val="${bc_vals[$idx]}"
             wt_val="${bc_vals[$((idx + 1))]}"
             idx=$((idx + 2))
-            n_done_cnt=$((n_done_cnt + 1))
+            if (( excls[i] )); then
+                n_excl_cnt=$((n_excl_cnt + 1))
+            else
+                n_done_cnt=$((n_done_cnt + 1))
+            fi
         else
             run_val="-"
         fi
@@ -754,7 +768,12 @@ rep_metrics() {
     avg_wt=$(_rep_bc_norm "${bc_vals[$((idx + 2))]}")
 
     echo "---"
-    printf 'Completed jobs: %d/%d (RT samples: %d)\n' "$n_done_cnt" "$n" "$n_rt_cnt"
+    if (( n_excl_cnt > 0 )); then
+        printf 'Completed jobs: %d/%d (RT samples: %d, excluded KILL_STOP: %d)\n' \
+            "$n_done_cnt" "$n" "$n_rt_cnt" "$n_excl_cnt"
+    else
+        printf 'Completed jobs: %d/%d (RT samples: %d)\n' "$n_done_cnt" "$n" "$n_rt_cnt"
+    fi
     if (( n_rt_cnt > 0 )); then
         printf 'Avg RT:  %s ms\n' "$avg_rt"
     else

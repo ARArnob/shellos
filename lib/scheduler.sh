@@ -275,7 +275,7 @@ _sched_reap_job() {
         wait "$pid" 2>/dev/null
         rc=$?
     fi
-    if grep -q "SHELLOS_OOM" "$LOG_DIR/${id}.err" 2>/dev/null; then
+    if (( rc == 134 )) || grep -Eq 'SHELLOS_OOM|Cannot allocate memory|xrealloc' "$LOG_DIR/${id}.err" 2>/dev/null; then
         oom=1
     fi
     with_lock _sched_reap_locked "$id" "$rc" "$oom" || true
@@ -576,7 +576,9 @@ _sched_cleanup() {
                     "${JT_COL[state]}" TERMINATED \
                     "${JT_COL[exit_code]}" "$rc" \
                     "${JT_COL[kill_reason]}" USER || true
-                ev_log "$id" KILL_USER "daemon_stop"
+                ev_log "$id" KILL_STOP "daemon_stop"
+            elif [[ "$state" == "READY" ]]; then
+                jt_reset_to_new "$id" || true
             fi
             if [[ -n "$part" && "$part" != "-" ]]; then
                 mm_free "$id"
@@ -598,10 +600,77 @@ _sched_on_signal() {
     _SCHED_RUNNING=0
 }
 
+_sched_is_job_pid_alive() {
+    local pid="$1" cmd="$2"
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    [[ -O "/proc/$pid" && -r "/proc/$pid/stat" && -r "/proc/$pid/cmdline" ]] || return 1
+
+    _sched_proc_state "$pid"
+    _sched_is_dead_state "$_SCHED_PROC_STATE" && return 1
+
+    local cmdline=""
+    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+    [[ -n "$cmdline" ]] || return 1
+
+    local -a args=()
+    IFS=' ' read -r -a args <<< "$cmd"
+    (( ${#args[@]} > 0 )) || return 1
+
+    local arg0="${args[0]}" base0
+    base0=$(basename -- "$arg0")
+    [[ "$cmdline" == *"$arg0"* || "$cmdline" == *"$base0"* ]] || return 1
+
+    if (( ${#args[@]} >= 2 )) && [[ "${args[1]}" != -* ]]; then
+        local arg1="${args[1]}" base1
+        base1=$(basename -- "$arg1")
+        [[ "$cmdline" == *"$arg1"* || "$cmdline" == *"$base1"* ]] || return 1
+    fi
+    return 0
+}
+
+_sched_recover_from_crash() {
+    rm -f "$RUNTIME"/.jt.* "$RUNTIME"/.pid.* "$RUNTIME"/.policy.* \
+          "$RUNTIME"/.memconf.* "$RUNTIME"/.memblk.* "$RUNTIME"/.mmres.* \
+          "$RUNTIME"/.daemon.conf.* 2>/dev/null || true
+
+    [[ -s "$JOB_TABLE" ]] || return 0
+
+    local -a recover_rows=()
+    local line
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && recover_rows+=("$line")
+    done < "$JOB_TABLE"
+
+    local id owner cmd prio burst mem arr state pid part t_sub exit_c kreason tries
+    for line in "${recover_rows[@]}"; do
+        IFS='|' read -r id owner cmd prio burst mem arr state pid part t_sub exit_c kreason <<< "$line"
+        [[ -n "$id" && "$state" != "TERMINATED" ]] || continue
+
+        if [[ "$state" == "RUNNING" || "$state" == "STOPPED" ]]; then
+            if [[ "$pid" != "-" ]] && _sched_is_job_pid_alive "$pid" "$cmd"; then
+                sched_signal_tree KILL "$pid"
+                tries=0
+                while (( tries < 20 )); do
+                    _sched_proc_state "$pid"
+                    _sched_is_dead_state "$_SCHED_PROC_STATE" && break
+                    sleep 0.01
+                    tries=$((tries + 1))
+                done
+            fi
+            jt_recover_interrupted "$id" || true
+        elif [[ "$state" == "READY" ]]; then
+            jt_reset_to_new "$id" || true
+        elif [[ "$state" == "WAITING_MEM" && "$kreason" == "USER" ]]; then
+            with_lock _sched_kill_unstarted_locked "$id" || true
+        fi
+    done
+}
+
 _sched_main() {
     local mm_mode="$1" mm_fit="$2" mm_sizes="$3"
     _sched_init_mm_stubs
     _sched_reset_state
+    _sched_recover_from_crash
 
     mm_init "$mm_mode" "$mm_fit" "$mm_sizes" || return 1
     sem_init "$SLOTS" || return 1
@@ -661,7 +730,7 @@ sched_start() {
     if [[ -f "$PID_FILE" ]]; then
         local existing
         existing=$(<"$PID_FILE") 2>/dev/null || existing=""
-        if [[ "$existing" =~ ^[0-9]+$ ]] && kill -0 "$existing" 2>/dev/null; then
+        if is_shellos_pid "$existing" start; then
             die "start: scheduler is already running (pid $existing)"
         fi
         rm -f "$PID_FILE"
@@ -685,7 +754,7 @@ sched_start() {
         while (( tries < 50 )); do
             if [[ -s "$PID_FILE" ]]; then
                 dpid=$(<"$PID_FILE") 2>/dev/null || dpid=""
-                if [[ "$dpid" == "$bg_pid" ]] && kill -0 "$dpid" 2>/dev/null; then
+                if [[ "$dpid" == "$bg_pid" ]] && is_shellos_pid "$dpid" start; then
                     echo "Scheduler started (pid $dpid)"
                     return 0
                 fi

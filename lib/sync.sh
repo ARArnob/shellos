@@ -64,3 +64,31 @@ sem_destroy() {
     exec 8>&- 2>/dev/null
     rm -f "$SLOT_FIFO"
 }
+
+# ---- Process liveness verification ------------------------------------------
+# is_shellos_pid <pid> [subcmd]: return 0 only if <pid> is alive (not Z/X/x)
+# and /proc/<pid>/cmdline corresponds to shellos (and optional subcommand).
+is_shellos_pid() {
+    local pid="$1" subcmd="${2:-}"
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    [[ -r "/proc/$pid/stat" && -r "/proc/$pid/cmdline" ]] || return 1
+
+    local stat_line="" after="" state=""
+    if ! { IFS= read -r stat_line < "/proc/$pid/stat"; } 2>/dev/null; then
+        return 1
+    fi
+    after="${stat_line##*) }"
+    state="${after%% *}"
+    case "$state" in
+        Z|X|x|"") return 1 ;;
+    esac
+
+    local cmdline=""
+    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || return 1
+    [[ -n "$cmdline" ]] || return 1
+    [[ "$cmdline" =~ (^|[[:space:]/])shellos([[:space:]]|$) ]] || return 1
+    if [[ -n "$subcmd" ]]; then
+        [[ "$cmdline" =~ (^|[[:space:]])${subcmd}([[:space:]]|$) ]] || return 1
+    fi
+    return 0
+}

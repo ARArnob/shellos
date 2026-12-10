@@ -18,7 +18,7 @@ ShellOS - user-space batch operating layer in Bash
   shellos submit [-n NAME] [-p PRIO] [-b BURST_MS] [-m MEM_KB] [-a ARRIVAL_MS] [-u USER] -- CMD [ARGS...]
   shellos ps [-a]            list jobs (default hides TERMINATED, -a shows all)
   shellos kill ID            kill a job
-  shellos stat [ID]          one job with its events, or an overall summary
+  shellos stat|status [ID]   one job with its events, or an overall summary
   shellos policy [NAME]      show or set policy: fcfs | sjf | priority | rr
   shellos start [OPTS]       run the scheduler daemon ([-s SLOTS] [-q QUANTUM_MS] [-p POLICY] [-d]
                              [--mm-mode MFT|MVT] [--mm-fit first|best|worst] [--mm-sizes CSV])
@@ -41,8 +41,19 @@ _daemon_pid() {
     [[ -f "$PID_FILE" ]] || return 1
     local pid
     pid=$(<"$PID_FILE") 2>/dev/null || return 1
-    [[ -n "$pid" ]] && is_int "$pid" && kill -0 "$pid" 2>/dev/null || return 1
+    is_shellos_pid "$pid" start || return 1
     echo "$pid"
+}
+
+_resolve_abs_path() {
+    local target="$1" dir base
+    dir=$(cd -- "$(dirname -- "$target")" 2>/dev/null && pwd) || return 1
+    base=$(basename -- "$target")
+    if [[ "$dir" == "/" ]]; then
+        printf '/%s\n' "$base"
+    else
+        printf '%s/%s\n' "$dir" "$base"
+    fi
 }
 
 cmd_submit() {
@@ -81,6 +92,36 @@ cmd_submit() {
     (( mem > 0 )) || die "submit: -m must be > 0"
     [[ "$owner" != *"|"* && "$owner" != *$'\n'* ]] \
         || die "submit: owner must not contain '|' or newlines"
+
+    local arg
+    for arg in "$@"; do
+        [[ -n "$arg" ]] || die "submit: empty argument not allowed"
+        [[ "$arg" != *[[:space:]]* ]] \
+            || die "submit: arguments must not contain whitespace (wrap it in a script)"
+    done
+
+    if [[ "$1" == */* ]]; then
+        local resolved
+        resolved=$(_resolve_abs_path "$1") || die "submit: command path not found: $1"
+        [[ -f "$resolved" ]] || die "submit: command not found or not a file: $1"
+        [[ -x "$resolved" ]] || die "submit: command is not executable: $1"
+        set -- "$resolved" "${@:2}"
+    fi
+
+    local interp_base
+    interp_base=$(basename -- "$1")
+    case "$interp_base" in
+        sh|bash|dash|zsh|ksh|python|python3|perl|ruby|node)
+            if [[ $# -ge 2 && "$2" != -* && "$2" == */* ]]; then
+                local resolved_script
+                resolved_script=$(_resolve_abs_path "$2") || die "submit: script path not found: $2"
+                [[ -f "$resolved_script" ]] || die "submit: script not found or not a file: $2"
+                [[ -r "$resolved_script" ]] || die "submit: script is not readable: $2"
+                set -- "$1" "$resolved_script" "${@:3}"
+            fi
+            ;;
+    esac
+
     local cmd="$*"
     [[ "$cmd" != *"|"* && "$cmd" != *$'\n'* ]] \
         || die "submit: command must not contain '|' or newlines (wrap it in a script)"
@@ -187,7 +228,16 @@ cmd_stat() {
         JT_ID="$1" awk -F'|' '$2 == ENVIRON["JT_ID"]' "$EVENTS_LOG"
     else
         _rep_read_daemon_conf
-        echo "policy: $(<"$POLICY_FILE")   quantum: ${_REP_QUANTUM_MS}ms   slots: $_REP_SLOTS"
+        local d_status="stopped" dpid=""
+        if [[ -f "$PID_FILE" ]]; then
+            dpid=$(<"$PID_FILE") 2>/dev/null || dpid=""
+            if is_shellos_pid "$dpid" start; then
+                d_status="running (pid $dpid)"
+            else
+                d_status="stopped (stale pid)"
+            fi
+        fi
+        echo "daemon: $d_status   policy: $(<"$POLICY_FILE")   quantum: ${_REP_QUANTUM_MS}ms   slots: $_REP_SLOTS"
         awk -F'|' '{ n[$8]++; t++ }
             END { printf "total jobs: %d\n", t;
                   for (s in n) printf "  %-12s %d\n", s, n[s] }' "$JOB_TABLE"
@@ -213,10 +263,10 @@ cmd_policy() {
 cmd_stop() {
     [[ -f "$PID_FILE" ]] || die "stop: scheduler is not running (no $PID_FILE)"
     local pid; pid=$(<"$PID_FILE")
-    if is_int "$pid" && kill -0 "$pid" 2>/dev/null; then
+    if is_shellos_pid "$pid" start; then
         kill -TERM "$pid" || die "stop: failed to signal scheduler (pid $pid)"
         local tries=0
-        while (( tries < 100 )) && kill -0 "$pid" 2>/dev/null; do
+        while (( tries < 100 )) && is_shellos_pid "$pid" start; do
             sleep 0.02
             tries=$((tries + 1))
         done
@@ -232,7 +282,7 @@ case "$1" in
     submit)  shift; cmd_submit "$@" ;;
     ps)      shift; cmd_ps "$@" ;;
     kill)    shift; cmd_kill "$@" ;;
-    stat)    shift; cmd_stat "$@" ;;
+    stat|status) shift; cmd_stat "$@" ;;
     policy)  shift; cmd_policy "$@" ;;
     stop)      cmd_stop ;;
     start)     shift; sched_start "$@" ;;
