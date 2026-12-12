@@ -17,13 +17,13 @@ Always follow `CONTRACT.md` for schemas, event names/details, metric formulas, a
   - `lib/sync.sh`: `with_lock`, `sem_*`, non-blocking/timed `sem_try_acquire`, and `/proc/<pid>/cmdline` `is_shellos_pid` verification.
   - `lib/jobtable.sh`: atomic `$COUNTER_FILE` init inside `_jt_add_locked`, single `ts=$(now_ms)` shared between `job_table.db` and `SUBMIT` (`ev_log` optional 4th `ts_ms` arg), `ENVIRON[...]` for `awk`, `jt_set_fields`, plus `jt_recover_interrupted` and `jt_reset_to_new`.
 - **Scheduler & Crash Recovery (Done)**:
-  - `lib/scheduler.sh`: `fcfs`, `sjf`, `priority`, and preemptive `rr` (`SIGSTOP`/`SIGCONT`), arrival-time offsets, `/proc/<pid>/stat` polling, generic OOM (`KILL_MEM`) detection (`SHELLOS_OOM`, `Cannot allocate memory`, `xrealloc`, or exit `134`), `KILL_STOP` on daemon stop, `kill -9` crash recovery (verifying `/proc/<pid>/cmdline` before killing leftover `RUNNING`/`STOPPED` PIDs and resetting `READY` to `NEW`), `$RUNTIME/daemon.conf` persistence, and `mm_*` fallback stubs.
+  - `lib/scheduler.sh` (sourcing `lib/proc.sh` and `lib/recovery.sh`): `fcfs`, `sjf`, `priority`, and preemptive `rr` (`SIGSTOP`/`SIGCONT`), arrival-time offsets, `/proc/<pid>/stat` polling (`lib/proc.sh`), generic OOM (`KILL_MEM`) detection (`SHELLOS_OOM`, `Cannot allocate memory`, `xrealloc`, or exit `134`), `KILL_STOP` on daemon stop, `kill -9` crash recovery (`lib/recovery.sh`: verifying `/proc/<pid>/cmdline` before killing leftover `RUNNING`/`STOPPED` PIDs and resetting `READY` to `NEW`), `$RUNTIME/daemon.conf` persistence, and `mm_*` fallback stubs.
 - **Memory Manager & CLI (Done)**:
   - `lib/memmgr.sh`: `mm_init`, `mm_alloc`, `mm_free`, and `mm_status` (`MFT`/`MVT`, `first`/`best`/`worst`, neighbor coalescing, internal/external fragmentation) backed by `$RUNTIME/mem.conf`, `$RUNTIME/mem_blocks.db`, and `$RUNTIME/.mem.lock` (fd `7`).
-  - `bin/shellos`: `start` (`--preset demo`, `--mm-*`), `stop`, `stat`/`status`, `submit` (`-n`, `-p`, `-b`, `-m`, `-a`, `-u`, `--`), `ps`, `kill`, `policy`, `mem`, `dashboard`, `gantt`, `report`, and `replay` (single-policy + `--compare`).
+  - `bin/shellos` (with `lib/replay.sh`): `start` (`--preset demo`, `--mm-*`), `stop`, `stat`/`status`, `submit` (`-n`, `-p`, `-b`, `-m`, `-a`, `-u`, `--`), `ps`, `kill`, `policy`, `mem`, `dashboard`, `gantt`, `report`, and `replay` (single-policy + `--compare`; RR uses slice window `quantum - POLL_MS <= len <= quantum + 150` for `slots=1`, work conservation `abs(run - burst) <= 120 + burst/10`, and model-free TAT bound `meas_tat <= total_burst + 150*switches + 600` for `slots=1`).
 - **Reporter & Tests (Done)**:
   - `lib/reporter.sh`: two-section layout with `rep_gantt`, `rep_dashboard`, and `bc`-based `rep_metrics` (excluding `KILL_STOP` shutdowns from average `RT`/`TAT`/`WT`).
-  - `tests/`: `test_concurrency.sh`, `test_memmgr.sh`, `test_policies.sh`, and `run_replay.sh` all implemented and verified.
+  - `tests/`: `run_all.sh` (`--quick`), `test_concurrency.sh`, `test_memmgr.sh`, `test_policies.sh`, `test_recovery.sh`, `run_replay.sh`, and `sweep_quantum.sh` (saving to `results/rr_overhead.txt`) all implemented.
 
 ## Workflow
 - Always present a concise plan before editing multiple files.
