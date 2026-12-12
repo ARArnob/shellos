@@ -1,0 +1,15 @@
+=== ShellOS RR Quantum & Multi-Core Overhead Sweep ===
+nproc: 4
+bash: GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)
+window: 6s per run, 3 x cpu_job.sh 200 (CPU_ITERS_PER_UNIT=1000000)
+
+mode   | quantum | slices | mean slice ms | overshoot ms | overshoot % | switches/s
+-------+---------+--------+---------------+--------------+-------------+-----------
+1core  | 100     | 29     | 189.4         | 89.4         | 89.4        | 4.64
+multi  | 100     | 42     | 262.6         | 162.6        | 162.6       | 6.73
+1core  | 250     | 15     | 365.3         | 115.3        | 46.1        | 2.48
+multi  | 250     | 32     | 348.2         | 98.2         | 39.3        | 5.12
+1core  | 500     | 9      | 602.6         | 102.6        | 20.5        | 1.46
+multi  | 500     | 18     | 600.0         | 100.0        | 20.0        | 2.95
+1core  | 1000    | 5      | 1087.8        | 87.8         | 8.8         | 0.80
+multi  | 1000    | 10     | 1084.3        | 84.3         | 8.4         | 1.60
