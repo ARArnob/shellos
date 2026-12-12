@@ -479,7 +479,7 @@ _replay_run_one() {
     switches=$(awk -F'|' '$3 == "STOP" { c++ } END { print c+0 }' "$rt_dir/events.log")
     meas_order=$(awk -F'|' '$3 == "START" { printf "%s,", $2 }' "$rt_dir/events.log")
 
-    local -a meas_arr=() meas_rt=() meas_tat=() meas_wt=()
+    local -a meas_arr=() meas_rt=() meas_tat=() meas_wt=() meas_run=()
     local avg_meas_rt="0" avg_meas_tat="0" avg_meas_wt="0"
     local line c_id c_out c_arr c_rt c_tat c_wt c_run
     while IFS= read -r line; do
@@ -494,6 +494,7 @@ _replay_run_one() {
             meas_rt[$c_id]="$c_rt"
             meas_tat[$c_id]="$c_tat"
             meas_wt[$c_id]="$c_wt"
+            meas_run[$c_id]="$c_run"
         elif [[ "$line" == "Avg RT:"* ]]; then
             avg_meas_rt=$(awk '{ print $3 }' <<< "$line")
         elif [[ "$line" == "Avg TAT:"* ]]; then
@@ -528,6 +529,11 @@ _replay_run_one() {
     theo_order=$(for jid in 1 2 3 4; do printf '%s:%s\n' "${theo_fs[$jid]}" "$jid"; done | sort -t: -k1,1n -k2,2n | awk -F: '{ printf "%s,", $2 }')
 
     local tol=900 overall_pass=1 jid drt dtat dwt status_str
+    local rr_slice_n=0 rr_slice_mean=0 rr_slice_max_over=0 rr_slice_bad=0
+    local rr_enforced="no" rr_max_run_err=0 rr_tat_ok=1 rr_tat_str="n/a"
+    local -a job_burst=(0 "$b1" "$b2" "$b3" "$b4")
+    local total_burst=$(( b1 + b2 + b3 + b4 ))
+    local tat_limit=$(( total_burst + 150 * switches + 600 ))
     local -a row_status=()
     for jid in 1 2 3 4; do
         if (( bad_exits > 0 )) || [[ "${meas_rt[$jid]:--}" == "-" ]]; then
@@ -535,18 +541,39 @@ _replay_run_one() {
             overall_pass=0
             continue
         fi
-        drt=$(( meas_rt[jid] - theo_rt[jid] )); (( drt < 0 )) && drt=$(( -drt ))
-        dtat=$(( meas_tat[jid] - theo_tat[jid] )); (( dtat < 0 )) && dtat=$(( -dtat ))
-        dwt=$(( meas_wt[jid] - theo_wt[jid] )); (( dwt < 0 )) && dwt=$(( -dwt ))
         if [[ "$policy" == "rr" ]]; then
-            local sw_delta=$(( meas_tat[jid] - theo_tat[jid] ))
-            if (( meas_tat[jid] + 200 < theo_tat[jid] || meas_tat[jid] > theo_tat[jid] + 3000 )); then
-                row_status[$jid]="FAIL"
-                overall_pass=0
+            local sw_delta sign="+" row_ok=1 jb="${job_burst[$jid]}"
+            local r_ms="${meas_run[$jid]:-0}" r_diff r_lim
+            sw_delta=$(( meas_tat[jid] - theo_tat[jid] ))
+            (( sw_delta < 0 )) && sign=""
+
+            if ! is_int "$r_ms"; then
+                row_ok=0
             else
-                row_status[$jid]="PASS (+${sw_delta}ms)"
+                r_diff=$(( r_ms - jb )); (( r_diff < 0 )) && r_diff=$(( -r_diff ))
+                (( r_diff > rr_max_run_err )) && rr_max_run_err=$r_diff
+                r_lim=$(( 120 + jb / 10 ))
+                (( r_diff > r_lim )) && row_ok=0
+            fi
+
+            if (( slots == 1 )); then
+                rr_tat_str="ok"
+                if (( meas_tat[jid] > tat_limit )); then
+                    row_ok=0
+                    rr_tat_ok=0
+                fi
+            fi
+
+            if (( row_ok )); then
+                row_status[$jid]="PASS (model ${sign}${sw_delta}ms)"
+            else
+                row_status[$jid]="FAIL (model ${sign}${sw_delta}ms)"
+                overall_pass=0
             fi
         else
+            drt=$(( meas_rt[jid] - theo_rt[jid] )); (( drt < 0 )) && drt=$(( -drt ))
+            dtat=$(( meas_tat[jid] - theo_tat[jid] )); (( dtat < 0 )) && dtat=$(( -dtat ))
+            dwt=$(( meas_wt[jid] - theo_wt[jid] )); (( dwt < 0 )) && dwt=$(( -dwt ))
             if (( drt <= tol && dtat <= tol && dwt <= tol )) && { (( slots != 1 )) || [[ "$meas_order" == "$theo_order" ]]; }; then
                 row_status[$jid]="PASS"
             else
@@ -556,8 +583,34 @@ _replay_run_one() {
         fi
     done
 
-    if [[ "$policy" == "rr" && "$slots" -eq 1 && "$switches" -eq 0 ]]; then
-        overall_pass=0
+    if [[ "$policy" == "rr" ]]; then
+        (( ! rr_tat_ok )) && rr_tat_str="FAIL"
+        IFS='|' read -r rr_slice_n rr_slice_mean rr_slice_max_over rr_slice_bad < <(
+            awk -F'|' -v q="$quantum" -v poll="$POLL_MS" '
+                $3 == "START" || $3 == "CONT" { start_ts[$2] = $1 + 0 }
+                $3 == "END" || $3 ~ /^KILL_/ { delete start_ts[$2] }
+                $3 == "STOP" && ($2 in start_ts) {
+                    len = ($1 + 0) - start_ts[$2]
+                    delete start_ts[$2]
+                    n++
+                    sum += len
+                    over = len - q
+                    if (n == 1 || over > max_over) max_over = over
+                    if (len < (q - poll) || len > (q + 150)) bad++
+                }
+                END {
+                    mean = (n > 0) ? sprintf("%.0f", sum / n) : "0"
+                    printf "%d|%s|%d|%d\n", n+0, mean, max_over+0, bad+0
+                }
+            ' "$rt_dir/events.log"
+        )
+        if (( slots == 1 )); then
+            rr_enforced="yes"
+            (( rr_slice_bad > 0 )) && overall_pass=0
+            (( switches == 0 )) && overall_pass=0
+        else
+            rr_enforced="no"
+        fi
     fi
 
     _replay_cleanup_dir "$rt_dir"
@@ -587,6 +640,7 @@ _replay_run_one() {
             "$avg_meas_rt" "$avg_meas_tat" "$avg_meas_wt"
         if [[ "$policy" == "rr" ]]; then
             echo "Note: RR includes expected SIGSTOP/SIGCONT context-switch and POLL_MS (${POLL_MS}ms) overhead (STOP events: $switches)."
+            echo "RR checks: slices $rr_slice_n, mean $rr_slice_mean ms, max overshoot $rr_slice_max_over ms (limit 150, enforced: $rr_enforced) | run-time error max $rr_max_run_err ms | TAT bound $rr_tat_str"
         fi
         echo "Result: $status_str"
     fi
