@@ -38,3 +38,8 @@ Bash 4+ user-space batch operating layer on Linux. Read [CONTRACT.md](CONTRACT.m
     ./tests/test_memmgr.sh
     ./tests/test_policies.sh
     ./tests/run_replay.sh
+
+## Packaging
+Build the submission archive from `HEAD` (keeps executable bits and excludes `.git/` and `runtime/`):
+
+    git archive --format=zip --prefix=shellos/ -o ../shellos_submission.zip HEAD
