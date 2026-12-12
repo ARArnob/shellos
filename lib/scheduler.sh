@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+_SCHED_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$_SCHED_LIB_DIR/proc.sh"
+source "$_SCHED_LIB_DIR/recovery.sh"
+
 _sched_init_mm_stubs() {
     if [[ -f "$SHELLOS_HOME/lib/memmgr.sh" ]]; then
         source "$SHELLOS_HOME/lib/memmgr.sh"
@@ -21,67 +25,6 @@ _sched_init_mm_stubs() {
     if ! declare -F mm_status >/dev/null 2>&1; then
         mm_status() { echo "memmgr: stub (unbounded)"; }
     fi
-}
-
-sched_signal_tree() {
-    local sig="$1" root="$2"
-    [[ -n "$root" && "$root" != "-" ]] || return 0
-
-    local -a tree=()
-    local desc
-    desc=$(ps -eo pid=,ppid= 2>/dev/null | awk -v root="$root" '
-        { kids[$2] = kids[$2] " " $1 }
-        END {
-            q[1] = root; head = 1; tail = 1
-            while (head <= tail) {
-                p = q[head++]
-                n = split(kids[p], arr, " ")
-                for (i = 1; i <= n; i++) {
-                    if (arr[i] != "" && !(arr[i] in seen)) {
-                        seen[arr[i]] = 1
-                        q[++tail] = arr[i]
-                        print arr[i]
-                    }
-                }
-            }
-        }
-    ')
-    if [[ -n "$desc" ]]; then
-        mapfile -t tree <<< "$desc"
-    fi
-
-    case "$sig" in
-        KILL)
-            kill -CONT "$root" "${tree[@]}" 2>/dev/null || true
-            kill -KILL "${tree[@]}" "$root" 2>/dev/null || true
-            ;;
-        STOP)
-            kill -STOP "$root" "${tree[@]}" 2>/dev/null || true
-            ;;
-        CONT)
-            kill -CONT "$root" "${tree[@]}" 2>/dev/null || true
-            ;;
-        *)
-            kill -"$sig" "$root" "${tree[@]}" 2>/dev/null || true
-            ;;
-    esac
-}
-
-_sched_proc_state() {
-    local pid="$1" line=""
-    if ! { IFS= read -r line < "/proc/$pid/stat"; } 2>/dev/null; then
-        _SCHED_PROC_STATE="MISSING"
-        return 0
-    fi
-    local after="${line##*) }"
-    _SCHED_PROC_STATE="${after%% *}"
-}
-
-_sched_is_dead_state() {
-    case "$1" in
-        Z|X|x|MISSING) return 0 ;;
-        *) return 1 ;;
-    esac
 }
 
 _sched_reap_locked() {
@@ -539,112 +482,6 @@ _sched_dispatch() {
             fi
         else
             sem_release
-        fi
-    done
-}
-
-_sched_cleanup() {
-    (( _SCHED_CLEANED )) && return 0
-    _SCHED_CLEANED=1
-
-    local id owner cmd prio burst mem arr state pid part t_sub exit_c kreason rc
-    if [[ -f "$JOB_TABLE" ]]; then
-        while IFS='|' read -r id owner cmd prio burst mem arr state pid part t_sub exit_c kreason; do
-            [[ -n "$id" && "$state" != "TERMINATED" ]] || continue
-            if [[ "$pid" != "-" ]]; then
-                sched_signal_tree KILL "$pid"
-                wait "$pid" 2>/dev/null
-                rc=$?
-                with_lock _jt_set_fields_locked "$id" \
-                    "${JT_COL[state]}" TERMINATED \
-                    "${JT_COL[exit_code]}" "$rc" \
-                    "${JT_COL[kill_reason]}" USER || true
-                ev_log "$id" KILL_STOP "daemon_stop"
-            elif [[ "$state" == "READY" ]]; then
-                jt_reset_to_new "$id" || true
-            fi
-            if [[ -n "$part" && "$part" != "-" ]]; then
-                mm_free "$id"
-            fi
-        done < "$JOB_TABLE"
-    fi
-
-    sem_destroy
-    rm -f "$PID_FILE"
-}
-
-_sched_on_signal() {
-    if (( _SCHED_SIGNALED )); then
-        _sched_cleanup
-        trap - EXIT
-        exit 0
-    fi
-    _SCHED_SIGNALED=1
-    _SCHED_RUNNING=0
-}
-
-_sched_is_job_pid_alive() {
-    local pid="$1" cmd="$2"
-    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-    [[ -O "/proc/$pid" && -r "/proc/$pid/stat" && -r "/proc/$pid/cmdline" ]] || return 1
-
-    _sched_proc_state "$pid"
-    _sched_is_dead_state "$_SCHED_PROC_STATE" && return 1
-
-    local cmdline=""
-    cmdline=$({ tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null) || return 1
-    [[ -n "$cmdline" ]] || return 1
-
-    local -a args=()
-    IFS=' ' read -r -a args <<< "$cmd"
-    (( ${#args[@]} > 0 )) || return 1
-
-    local arg0="${args[0]}" base0
-    base0=$(basename -- "$arg0")
-    [[ "$cmdline" == *"$arg0"* || "$cmdline" == *"$base0"* ]] || return 1
-
-    if (( ${#args[@]} >= 2 )) && [[ "${args[1]}" != -* ]]; then
-        local arg1="${args[1]}" base1
-        base1=$(basename -- "$arg1")
-        [[ "$cmdline" == *"$arg1"* || "$cmdline" == *"$base1"* ]] || return 1
-    fi
-    return 0
-}
-
-_sched_recover_from_crash() {
-    rm -f "$RUNTIME"/.jt.* "$RUNTIME"/.pid.* "$RUNTIME"/.policy.* \
-          "$RUNTIME"/.memconf.* "$RUNTIME"/.memblk.* "$RUNTIME"/.mmres.* \
-          "$RUNTIME"/.daemon.conf.* 2>/dev/null || true
-
-    [[ -s "$JOB_TABLE" ]] || return 0
-
-    local -a recover_rows=()
-    local line
-    while IFS= read -r line; do
-        [[ -n "$line" ]] && recover_rows+=("$line")
-    done < "$JOB_TABLE"
-
-    local id owner cmd prio burst mem arr state pid part t_sub exit_c kreason tries
-    for line in "${recover_rows[@]}"; do
-        IFS='|' read -r id owner cmd prio burst mem arr state pid part t_sub exit_c kreason <<< "$line"
-        [[ -n "$id" && "$state" != "TERMINATED" ]] || continue
-
-        if [[ "$state" == "RUNNING" || "$state" == "STOPPED" ]]; then
-            if [[ "$pid" != "-" ]] && _sched_is_job_pid_alive "$pid" "$cmd"; then
-                sched_signal_tree KILL "$pid"
-                tries=0
-                while (( tries < 20 )); do
-                    _sched_proc_state "$pid"
-                    _sched_is_dead_state "$_SCHED_PROC_STATE" && break
-                    sleep 0.01
-                    tries=$((tries + 1))
-                done
-            fi
-            jt_recover_interrupted "$id" || true
-        elif [[ "$state" == "READY" ]]; then
-            jt_reset_to_new "$id" || true
-        elif [[ "$state" == "WAITING_MEM" && "$kreason" == "USER" ]]; then
-            with_lock _sched_kill_unstarted_locked "$id" || true
         fi
     done
 }
