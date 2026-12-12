@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# jobtable.sh - job table (job_table.db) and append-only event log (events.log).
-#
-# job_table.db, 13 pipe-delimited fields:
-#   id|owner|cmd|prio|burst_ms|mem_kb|arrival_ms|state|pid|part_id|t_submit|exit_code|kill_reason
 
 declare -A JT_COL=(
     [id]=1 [owner]=2 [cmd]=3 [prio]=4 [burst_ms]=5 [mem_kb]=6 [arrival_ms]=7
@@ -10,8 +6,6 @@ declare -A JT_COL=(
 )
 JT_NFIELDS=13
 
-# jt_init: create runtime directory and empty files.
-# Counter initialization happens atomically inside _jt_add_locked.
 jt_init() {
     mkdir -p "$RUNTIME" "$LOG_DIR"
     touch "$JOB_TABLE" "$EVENTS_LOG" "$LOCK_FILE"
@@ -24,14 +18,11 @@ jt_init() {
     fi
 }
 
-# ev_log <id> <event> [detail] [ts_ms]: append "timestamp_ms|id|event|detail".
-# One short append is atomic, so no lock is needed.
 ev_log() {
     local ts="${4:-$(now_ms)}"
     printf '%s|%s|%s|%s\n' "$ts" "$1" "$2" "${3:-}" >> "$EVENTS_LOG"
 }
 
-# runs under the lock
 _jt_add_locked() {
     local owner="$1" cmd="$2" prio="$3" burst="$4" mem="$5" arr="$6" id=0 ts
     if [[ -s "$COUNTER_FILE" ]]; then
@@ -46,19 +37,14 @@ _jt_add_locked() {
     echo "$id"
 }
 
-# jt_add <owner> <cmd> <prio> <burst_ms> <mem_kb> <arrival_ms>  -> echoes job_id
-# The SUBMIT event carries arrival_ms so the reporter can work from the log alone:
-#   absolute arrival = SUBMIT timestamp + arrival_ms
 jt_add() {
     with_lock _jt_add_locked "$@"
 }
 
-# jt_row <id>: raw row
 jt_row() {
     JT_ID="$1" awk -F'|' '$1 == ENVIRON["JT_ID"] { print; exit }' "$JOB_TABLE"
 }
 
-# jt_get <id> <field>
 jt_get() {
     local col="${JT_COL[$2]}"
     [[ -n "$col" ]] || { echo "jt_get: unknown field '$2'" >&2; return 1; }
@@ -68,7 +54,6 @@ jt_get() {
     ' "$JOB_TABLE"
 }
 
-# jt_ids [STATE]: ids, one per line, optionally only jobs in STATE
 jt_ids() {
     if [[ -n "$1" ]]; then
         JT_STATE="$1" awk -F'|' '$8 == ENVIRON["JT_STATE"] { print $1 }' "$JOB_TABLE"
@@ -77,7 +62,6 @@ jt_ids() {
     fi
 }
 
-# runs under the lock: _jt_set_fields_locked <id> <col_idx> <val> [<col_idx> <val> ...]
 _jt_set_fields_locked() {
     local id="$1"; shift
     local tmp n=0
@@ -109,12 +93,10 @@ _jt_set_fields_locked() {
     return 1
 }
 
-# runs under the lock
 _jt_set_locked() {
     _jt_set_fields_locked "$@"
 }
 
-# jt_set_fields <id> <field> <val> [<field> <val> ...]: atomic multi-field update
 jt_set_fields() {
     local id="$1"; shift
     (( $# >= 2 && $# % 2 == 0 )) || { echo "jt_set_fields: need field value pairs" >&2; return 1; }
@@ -130,7 +112,6 @@ jt_set_fields() {
     with_lock _jt_set_fields_locked "${args[@]}"
 }
 
-# jt_set <id> <field> <val>: atomic single-field update
 jt_set() {
     jt_set_fields "$1" "$2" "$3"
 }
@@ -149,7 +130,6 @@ _jt_recover_interrupted_locked() {
     fi
 }
 
-# jt_recover_interrupted <id>: mark a crashed RUNNING/STOPPED job TERMINATED.
 jt_recover_interrupted() {
     with_lock _jt_recover_interrupted_locked "$1"
 }
@@ -175,7 +155,6 @@ _jt_reset_to_new_locked() {
     fi
 }
 
-# jt_reset_to_new <id>: reset an unstarted READY job back to NEW on recovery.
 jt_reset_to_new() {
     with_lock _jt_reset_to_new_locked "$1"
 }

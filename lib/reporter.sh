@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
-# reporter.sh - ShellOS Gantt chart, live dashboard, and metrics reporting.
-#
-# Divided into two clearly marked sections per CONTRACT.md:
-#   Section 1 (Arnob): rep_gantt, rep_dashboard
-#   Section 2 (Raju):  rep_metrics
-
-# ==============================================================================
-# SECTION 1: DISPLAY VIEWS — Arnob (rep_gantt, rep_dashboard)
-# ==============================================================================
+# Section 1: Arnob (rep_gantt, rep_dashboard)
 
 _rep_read_daemon_conf() {
     _REP_SLOTS="${SLOTS:-2}"
@@ -36,7 +28,6 @@ _rep_tput() {
     tput "$@" 2>/dev/null || true
 }
 
-# rep_gantt [--width N]: ASCII execution timeline across CPU slots and jobs.
 rep_gantt() {
     local width=""
     while [[ $# -gt 0 ]]; do
@@ -235,7 +226,6 @@ rep_gantt() {
         if (t_max <= t_min) t_max = t_min + 1
         span = t_max - t_min
 
-        # Sort slice indices by start time, end time, numeric job id
         for (i = 1; i <= n_slices; i++) ord[i] = i
         for (i = 2; i <= n_slices; i++) {
             cur = ord[i]
@@ -254,7 +244,6 @@ rep_gantt() {
             ord[k + 1] = cur
         }
 
-        # Sort job_list numerically
         for (i = 2; i <= n_jobs; i++) {
             cur = job_list[i]
             k = i - 1
@@ -265,7 +254,6 @@ rep_gantt() {
             job_list[k + 1] = cur
         }
 
-        # Greedy CPU slot assignment
         max_lane = cfg_slots
         for (l = 1; l <= max_lane; l++) lane_free[l] = -1
         for (i = 1; i <= n_slices; i++) {
@@ -285,7 +273,6 @@ rep_gantt() {
             lane_free[assigned] = s_t2[idx]
         }
 
-        # Label width
         lbl_w = 9
         for (l = 1; l <= max_lane; l++) {
             if (length("Slot " l) > lbl_w) lbl_w = length("Slot " l)
@@ -297,7 +284,6 @@ rep_gantt() {
         printf "=== ShellOS Gantt Chart (span: 0ms .. %dms, slices: %d, slots: %d) ===\n", \
             span, n_slices, cfg_slots
 
-        # Time axis ruler
         t_mid = int(span / 2)
         s0 = "0ms"
         sm = "+" t_mid "ms"
@@ -329,7 +315,6 @@ rep_gantt() {
         }
         printf "%-" lbl_w "s +%s+\n", "", ruler
 
-        # CPU Slot lanes
         for (l = 1; l <= max_lane; l++) {
             delete lane_grid
             last_c = -1
@@ -348,7 +333,6 @@ rep_gantt() {
         for (j = 1; j <= n_jobs; j++) {
             jid = job_list[j]
             delete j_grid
-            # Stopped gaps first
             for (i = 1; i <= n_gaps; i++) {
                 if (g_jid[i] != jid) continue
                 c1 = clamp(int((g_t1[i] - t_min) * W / span), 0, W - 1)
@@ -358,7 +342,6 @@ rep_gantt() {
                     j_grid[c2] = "!"
                 }
             }
-            # Active slices on top
             last_c = -1
             for (i = 1; i <= n_slices; i++) {
                 idx = ord[i]
@@ -403,7 +386,6 @@ _rep_render_dashboard_frame() {
     local now_str
     now_str=$(date '+%Y-%m-%d %H:%M:%S')
 
-    # Single awk pass over job_table.db for state counts, slot usage, and compact job list.
     local jt_summary running_cnt=0
     if [[ -s "$JOB_TABLE" ]]; then
         jt_summary=$(awk -F'|' '
@@ -449,7 +431,6 @@ _rep_render_dashboard_frame() {
         jt_summary="Jobs: total=0  RUNNING=0  STOPPED=0  READY=0  WAITING_MEM=0  NEW=0  TERMINATED=0"
     fi
 
-    # Build CPU slot utilization bar without touching slots.fifo.
     local bar_w=16 busy="$running_cnt" total_slots="$_REP_SLOTS" free_slots fill i bar=""
     (( busy > total_slots )) && busy="$total_slots"
     free_slots=$(( total_slots - busy ))
@@ -459,17 +440,14 @@ _rep_render_dashboard_frame() {
         if (( i < fill )); then bar+="#"; else bar+="."; fi
     done
 
-    # Optional memory manager status if lib/memmgr.sh is loaded/present.
     local mm_out=""
     if [[ -f "$SHELLOS_HOME/lib/memmgr.sh" ]] && ! declare -F mm_status >/dev/null 2>&1; then
-        # shellcheck source=/dev/null
         source "$SHELLOS_HOME/lib/memmgr.sh"
     fi
     if declare -F mm_status >/dev/null 2>&1; then
         mm_out=$(mm_status 2>/dev/null || true)
     fi
 
-    # Recent events from events.log (last 8).
     local ev_out=""
     if [[ -s "$EVENTS_LOG" ]]; then
         ev_out=$(awk -F'|' '
@@ -506,7 +484,6 @@ _rep_dash_restore() {
     _rep_tput cnorm
 }
 
-# rep_dashboard [--once] [-i SEC] [-n COUNT]: tput live refresh loop.
 rep_dashboard() {
     local interval="0.5" max_iters=0 once=0
     while [[ $# -gt 0 ]]; do
@@ -588,9 +565,7 @@ rep_dashboard() {
     fi
 }
 
-# ==============================================================================
-# SECTION 2: METRICS — Raju (rep_metrics)
-# ==============================================================================
+# Section 2: Raju (rep_metrics)
 
 _rep_bc_norm() {
     local v="$1"
@@ -598,7 +573,6 @@ _rep_bc_norm() {
     printf '%s' "$v"
 }
 
-# rep_metrics: per-job and average WT/TAT/RT from events.log via bc.
 rep_metrics() {
     if [[ ! -s "$EVENTS_LOG" ]]; then
         echo "No events recorded in $EVENTS_LOG."

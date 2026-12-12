@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# scheduler.sh - ShellOS scheduler daemon supporting fcfs, sjf, priority, and rr.
 
-# ---- Memory manager integration & stubs -------------------------------------
 _sched_init_mm_stubs() {
     if [[ -f "$SHELLOS_HOME/lib/memmgr.sh" ]]; then
-        # shellcheck source=/dev/null
         source "$SHELLOS_HOME/lib/memmgr.sh"
     fi
 
@@ -26,9 +23,6 @@ _sched_init_mm_stubs() {
     fi
 }
 
-# ---- Process tree signaling & /proc/<pid>/stat inspection -------------------
-# sched_signal_tree <SIG> <root_pid>: signal root_pid and all descendants.
-# Captures the process tree before signaling so reparenting cannot hide children.
 sched_signal_tree() {
     local sig="$1" root="$2"
     [[ -n "$root" && "$root" != "-" ]] || return 0
@@ -73,7 +67,6 @@ sched_signal_tree() {
     esac
 }
 
-# Reads /proc/<pid>/stat into _SCHED_PROC_STATE without spawning subshells.
 _sched_proc_state() {
     local pid="$1" line=""
     if ! { IFS= read -r line < "/proc/$pid/stat"; } 2>/dev/null; then
@@ -91,8 +84,6 @@ _sched_is_dead_state() {
     esac
 }
 
-# ---- Locked job-table state transitions -------------------------------------
-# Executed via with_lock (subshell); never call jt_set / with_lock from inside.
 _sched_reap_locked() {
     local id="$1" rc="$2" oom="$3" row state mem_kb kill_reason
     row=$(jt_row "$id")
@@ -207,7 +198,6 @@ _sched_start_locked() {
     return 0
 }
 
-# ---- Round-robin queue helpers ----------------------------------------------
 _rr_remove() {
     local target="$1" item
     local -a next=()
@@ -225,7 +215,6 @@ _rr_push() {
     _RR_QUEUE+=("$target")
 }
 
-# ---- Daemon runtime state & snapshot loading --------------------------------
 _sched_reset_state() {
     _SCHED_RUNNING=1
     _SCHED_CLEANED=0
@@ -292,7 +281,6 @@ _sched_reap_job() {
     unset "_SLICE_START_MS[$id]"
 }
 
-# Reconcile dead children and USER-killed jobs across all non-TERMINATED states.
 _sched_reconcile() {
     local id state pid part kreason
     for id in "${_ACT_IDS[@]}"; do
@@ -329,7 +317,6 @@ _sched_reconcile() {
     done
 }
 
-# Admit WAITING_MEM and arrived NEW jobs via mm_alloc, ordered by absolute arrival then id.
 _sched_admit() {
     local now="$1" id state abs_arr
     local -a candidates=()
@@ -384,7 +371,6 @@ _sched_has_waiting_runnable() {
     return 1
 }
 
-# Preempt RUNNING jobs whose RR quantum expired when other runnable jobs are waiting.
 _sched_preempt_rr() {
     [[ "$_SCHED_ACTIVE_POLICY" == "rr" ]] || return 0
     _sched_has_waiting_runnable || return 0
@@ -430,7 +416,6 @@ _sched_is_runnable() {
     [[ ("$state" == "READY" || "$state" == "STOPPED") && "${_ACT_KILL[$id]:-}" != "USER" ]]
 }
 
-# Pick next runnable job ID according to _SCHED_ACTIVE_POLICY; sets _PICKED_ID or returns 1.
 _sched_pick_next() {
     local id best_id=""
     _PICKED_ID=""
@@ -446,7 +431,6 @@ _sched_pick_next() {
             _PICKED_ID="$best_id"
             return 0
         fi
-        # Fallback: pick by arrival if runnable jobs were not yet in _RR_QUEUE
     fi
 
     local best_k1="" best_k2="" k1 k2
@@ -559,7 +543,6 @@ _sched_dispatch() {
     done
 }
 
-# ---- Trap handlers & daemon entrypoint --------------------------------------
 _sched_cleanup() {
     (( _SCHED_CLEANED )) && return 0
     _SCHED_CLEANED=1

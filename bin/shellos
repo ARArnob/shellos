@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# shellos - CLI entrypoint: start, stop, submit, ps, kill, stat, policy, replay
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHELLOS_HOME="$(cd "$BIN_DIR/.." && pwd)"
@@ -144,8 +143,6 @@ cmd_ps() {
         }' "$JOB_TABLE"
 }
 
-# runs under the lock for cmd_kill:
-# exit codes: 0=marked/killed, 2=not found, 3=already terminated
 _cmd_kill_locked() {
     local id="$1" daemon_up="$2" row state pid kill_reason
     row=$(jt_row "$id")
@@ -455,7 +452,6 @@ _replay_run_one() {
     SHELLOS_RUNTIME="$rt_dir" "$shellos_bin" start -s "$slots" -p "$policy" -q "$quantum" -d >/dev/null \
         || { _replay_cleanup_dir "$rt_dir"; _REPLAY_ACTIVE_RT=""; return 1; }
 
-    # Staggered workload: varied arrival offsets (-a), bursts (-b), prio (-p), and mem (-m >= 12288 KB)
     SHELLOS_RUNTIME="$rt_dir" "$shellos_bin" submit -a 250 -p 4 -b "$b1" -m 32768 -- "$cpu_job" 4 >/dev/null
     SHELLOS_RUNTIME="$rt_dir" "$shellos_bin" submit -a 450 -p 3 -b "$b2" -m 49152 -- "$cpu_job" 1 >/dev/null
     SHELLOS_RUNTIME="$rt_dir" "$shellos_bin" submit -a 650 -p 1 -b "$b3" -m 65536 -- "$cpu_job" 3 >/dev/null

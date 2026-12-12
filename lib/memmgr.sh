@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# memmgr.sh - ShellOS memory manager supporting MFT and MVT (first/best/worst fit).
-#
-# Bookkeeping persists under $RUNTIME (mem.conf, mem_blocks.db) guarded by
-# $RUNTIME/.mem.lock (fd 7) so subshell calls like $(mm_alloc ...) and separate
-# processes like `shellos dashboard` see consistent state without conflicting
-# with jobtable's flock on fd 9.
-
-# ---- Internal locking & config helpers --------------------------------------
 
 _mm_with_lock() {
     if [[ "${SHELLOS_NO_LOCK:-0}" == "1" ]]; then
@@ -47,8 +39,6 @@ _mm_write_conf_atomic() {
     rm -f "$tmp"
     return 1
 }
-
-# ---- Locked operations ------------------------------------------------------
 
 _mm_init_locked() {
     local mode="$1" fit="$2" sizes_csv="$3"
@@ -277,9 +267,6 @@ _mm_status_locked() {
     ' "$RUNTIME/mem_blocks.db"
 }
 
-# ---- Public Contract API ----------------------------------------------------
-
-# mm_init <MFT|MVT> <first|best|worst> <sizes_csv>
 mm_init() {
     local mode="$1" fit="$2" sizes_csv="$3"
     case "$mode" in
@@ -307,7 +294,6 @@ mm_init() {
     _mm_with_lock _mm_init_locked "$mode" "$fit" "$sizes_csv"
 }
 
-# mm_alloc <job_id> <mem_kb>: echoes "part_id|limit_kb" and returns 0 on fit; 1 otherwise.
 mm_alloc() {
     local job_id="$1" mem_kb="$2"
     [[ -n "$job_id" && "$job_id" != *"|"* && "$job_id" != *$'\n'* ]] || return 1
@@ -315,14 +301,12 @@ mm_alloc() {
     _mm_with_lock _mm_alloc_locked "$job_id" "$mem_kb"
 }
 
-# mm_free <job_id>: release job's partition/block (MVT coalesces adjacent free blocks).
 mm_free() {
     local job_id="$1"
     [[ -n "$job_id" && "$job_id" != *"|"* && "$job_id" != *$'\n'* ]] || return 0
     _mm_with_lock _mm_free_locked "$job_id"
 }
 
-# mm_status: print blocks plus internal and external fragmentation.
 mm_status() {
     _mm_with_lock _mm_status_locked
 }

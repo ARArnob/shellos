@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Memory manager unit & integration tests: MFT/MVT, first/best/worst fit,
-# coalescing, fragmentation math, and out-of-space WAIT_MEM admission/release.
-# Usage: tests/test_memmgr.sh
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SHELLOS="$HERE/bin/shellos"
@@ -150,8 +147,8 @@ for fit in first best worst; do
     mm_alloc 1 32768 >/dev/null
     mm_alloc 2 32768 >/dev/null
     mm_alloc 3 32768 >/dev/null
-    mm_free 1  # [0..32768) = 32768 KB
-    mm_free 3  # [65536..131072) = 65536 KB
+    mm_free 1
+    mm_free 3
     mm_alloc 4 32768 >/dev/null
     base4=$(awk -F'|' '$4 == 4 { print $2 }' "$CUR_RT/mem_blocks.db")
     case "$fit" in

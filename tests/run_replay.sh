@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Wrapper test verifying `shellos replay --compare` exits 0 with non-empty rows
-# for all four scheduling policies (fcfs, sjf, priority, rr).
-# Usage: tests/run_replay.sh [REPLAY_ARGS...]
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SHELLOS="$HERE/bin/shellos"
@@ -21,7 +18,6 @@ for pol in fcfs sjf priority rr; do
         echo "FAIL: missing comparison row for policy '$pol'" >&2
         exit 1
     fi
-    # Verify Avg RT, Avg TAT, Avg WT numeric columns and PASS status
     if ! awk '
         $2 ~ /^[0-9]+(\.[0-9]+)?$/ &&
         $3 ~ /^[0-9]+(\.[0-9]+)?$/ &&

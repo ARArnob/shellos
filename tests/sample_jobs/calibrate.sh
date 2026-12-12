@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Finds CPU_ITERS_PER_UNIT so that one cpu_job "unit" takes about 500 ms
-# (the replay-mode time unit). Run it once on the machine you will demo on:
-#   eval "$(tests/sample_jobs/calibrate.sh)"
-# or just copy the printed export line.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_MS="${1:-500}"

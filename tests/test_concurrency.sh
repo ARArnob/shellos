@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Concurrency test: USERS workers each submit PER_USER jobs at the same moment.
-# Runs once with the lock disabled and once enabled, then checks the job table.
-# Usage: tests/test_concurrency.sh [USERS] [PER_USER]
 
 USERS="${1:-4}"
 PER_USER="${2:-50}"
@@ -29,7 +26,6 @@ run_round() {
     local rows distinct bad
     rows=$(wc -l < "$db")
     distinct=$(cut -d'|' -f1 "$db" | sort -u | wc -l)
-    # a well-formed row has exactly 13 fields and a numeric id
     bad=$(awk -F'|' 'NF != 13 || $1 !~ /^[0-9]+$/' "$db" | wc -l)
 
     printf '%-14s rows=%-4s distinct_ids=%-4s malformed=%-3s expected=%s\n' \

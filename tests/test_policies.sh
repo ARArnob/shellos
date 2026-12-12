@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# End-to-end policy verification across fcfs, sjf, priority, and preemptive rr.
-# Uses cpu_job.sh in isolated mktemp -d runtimes and checks START/STOP event order.
-# Usage: tests/test_policies.sh
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SHELLOS="$HERE/bin/shellos"
