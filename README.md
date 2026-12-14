@@ -22,7 +22,7 @@ Bash 4+ user-space batch operating layer on Linux. Read [CONTRACT.md](CONTRACT.m
 - `bin/shellos dashboard [--once] [-i SEC] [-n COUNT]` — live `tput` or snapshot dashboard.
 - `bin/shellos gantt [--width N]` — render ASCII timeline from `events.log`.
 - `bin/shellos report` — compute per-job and average `RT`, `TAT`, and `WT` via `bc`.
-- `bin/shellos replay [-p POLICY | --compare] [-q MS] [-s SLOTS]` — run deterministic workload vs theoretical simulation (note: RR exhibits ~45–70 ms context-switch overhead per `SIGSTOP`/`SIGCONT` + `POLL_MS` switch; if 1s `/proc/stat` host CPU usage is `>= 25%`, RR work/TAT checks are informational while clean exits and slice checks remain enforced).
+- `bin/shellos replay [-p POLICY | --compare] [-q MS] [-s SLOTS]` — run deterministic workload vs theoretical simulation (note: RR context-switch overhead via `SIGSTOP`/`SIGCONT` + `POLL_MS` is tens of ms per switch (about 45–115 ms depending on the CPU); if 1s `/proc/stat` host CPU usage is `>= 25%`, RR work/TAT checks are informational while clean exits and slice checks remain enforced).
 
 ## Quick Start & Tests
     eval "$(tests/sample_jobs/calibrate.sh)"
@@ -40,7 +40,7 @@ Bash 4+ user-space batch operating layer on Linux. Read [CONTRACT.md](CONTRACT.m
     ./tests/run_replay.sh
 
 ## Verify it yourself
-    bash tests/run_all.sh          # full suite (~1-2 minutes)
+    bash tests/run_all.sh          # full suite (~40 s)
     bash tests/run_all.sh --quick  # skip replay and recovery suites
     bash tests/sweep_quantum.sh    # measure 1core vs multi RR overhead (~50s)
 

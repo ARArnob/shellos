@@ -75,6 +75,16 @@ fail_case() {
     FAIL_CNT=$((FAIL_CNT + 1))
 }
 
+# A killed orphan stays a zombie (state Z) until PID 1 reaps it.
+proc_alive() {
+    local pid="$1" line=""
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    { IFS= read -r line < "/proc/$pid/stat"; } 2>/dev/null || return 1
+    local after="${line##*) }"
+    local state="${after%% *}"
+    [[ -n "$state" && "$state" != "Z" && "$state" != "X" && "$state" != "x" ]]
+}
+
 case_c1() {
     new_rt
     "$SHELLOS" start -s 1 -p fcfs -d >/dev/null || { fail_case C1 "initial start failed"; return; }
@@ -108,8 +118,8 @@ case_c1() {
     if (( term_cnt != 1 )); then
         fail_case C1 "terminal events count=$term_cnt (expected 1)"; return
     fi
-    if [[ -e "/proc/$old_pid" ]]; then
-        fail_case C1 "orphan pid $old_pid still in /proc"; return
+    if proc_alive "$old_pid"; then
+        fail_case C1 "orphan pid $old_pid still alive"; return
     fi
     pass_case C1
 }
@@ -143,7 +153,7 @@ case_c2() {
     if [[ "$st1" != "TERMINATED" || "$st2" != "TERMINATED" ]]; then
         fail_case C2 "states after restart: j1=$st1 j2=$st2 (expected TERMINATED)"; return
     fi
-    if [[ -e "/proc/$pid1" || -e "/proc/$pid2" ]]; then
+    if proc_alive "$pid1" || proc_alive "$pid2"; then
         fail_case C2 "orphan process still alive ($pid1 / $pid2)"; return
     fi
     if [[ -z "$new_dpid" || "$new_dpid" == "$dpid" ]] || ! kill -0 "$new_dpid" 2>/dev/null; then
@@ -183,7 +193,7 @@ case_c3() {
     ex2=$(awk -F'|' '$1 == 2 { print $12 }' "$CUR_RT/job_table.db")
     cr1=$(awk -F'|' '$2 == 1 && $3 == "KILL_USER" && $4 ~ /crash_recovery/ { c++ } END { print c+0 }' "$CUR_RT/events.log")
 
-    if [[ "$st1" != "TERMINATED" || "$cr1" != "1" ]] || [[ -e "/proc/$pid1" ]]; then
+    if [[ "$st1" != "TERMINATED" || "$cr1" != "1" ]] || proc_alive "$pid1"; then
         fail_case C3 "job 1 recovery failed (state=$st1 cr=$cr1)"; return
     fi
     if [[ "$st2" != "TERMINATED" || "$ex2" != "0" ]]; then
@@ -214,7 +224,7 @@ case_c4() {
     if (( ks1 != 1 || ks2 != 1 )); then
         fail_case C4 "KILL_STOP counts j1=$ks1 j2=$ks2 (expected 1 each)"; return
     fi
-    if [[ -e "/proc/$pid1" || -e "/proc/$pid2" ]]; then
+    if proc_alive "$pid1" || proc_alive "$pid2"; then
         fail_case C4 "cpu_job process left running ($pid1 / $pid2)"; return
     fi
     if [[ -e "$CUR_RT/scheduler.pid" ]]; then
