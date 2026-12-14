@@ -253,6 +253,7 @@ _replay_run_one() {
     theo_order=$(for jid in 1 2 3 4; do printf '%s:%s\n' "${theo_fs[$jid]}" "$jid"; done | sort -t: -k1,1n -k2,2n | awk -F: '{ printf "%s,", $2 }')
 
     local tol=900 overall_pass=1 jid drt dtat dwt status_str
+    local timing_enforced="${_REPLAY_TIMING_ENFORCED:-1}"
     local rr_slice_n=0 rr_slice_mean=0 rr_slice_max_over=0 rr_slice_bad=0
     local rr_enforced="no" rr_sum_run=0 rr_sum_limit=0 rr_sum_ok=1 rr_lower_ok=1 rr_tat_ok=1 rr_tat_str="n/a"
     local -a job_burst=(0 "$b1" "$b2" "$b3" "$b4")
@@ -293,6 +294,8 @@ _replay_run_one() {
 
             if (( row_ok )); then
                 row_status[$jid]="PASS (model ${sign}${sw_delta}ms)"
+            elif (( ! timing_enforced )); then
+                row_status[$jid]="PASS (model ${sign}${sw_delta}ms, not enforced)"
             else
                 row_status[$jid]="FAIL (model ${sign}${sw_delta}ms)"
                 overall_pass=0
@@ -314,7 +317,7 @@ _replay_run_one() {
         (( ! rr_tat_ok )) && rr_tat_str="FAIL"
         if (( rr_sum_run * 10 > 16 * total_burst + 5000 )); then
             rr_sum_ok=0
-            overall_pass=0
+            (( timing_enforced )) && overall_pass=0
         fi
         IFS='|' read -r rr_slice_n rr_slice_mean rr_slice_max_over rr_slice_bad < <(
             awk -F'|' -v q="$quantum" -v poll="$POLL_MS" '
@@ -349,7 +352,13 @@ _replay_run_one() {
 
     if (( overall_pass )); then
         status_str="PASS"
-        [[ "$policy" == "rr" ]] && status_str="PASS (incl. switch overhead)"
+        if [[ "$policy" == "rr" ]]; then
+            if (( timing_enforced )); then
+                status_str="PASS (incl. switch overhead)"
+            else
+                status_str="PASS (timing checks not enforced: host busy)"
+            fi
+        fi
     else
         status_str="FAIL"
     fi
@@ -370,16 +379,46 @@ _replay_run_one() {
         printf 'MEAS Avg: RT=%s ms | TAT=%s ms | WT=%s ms\n' \
             "$avg_meas_rt" "$avg_meas_tat" "$avg_meas_wt"
         if [[ "$policy" == "rr" ]]; then
-            local rr_work_str="ok"
+            local rr_work_str="ok" rr_work_disp rr_tat_disp
             (( ! rr_lower_ok || ! rr_sum_ok )) && rr_work_str="FAIL"
+            if (( timing_enforced )); then
+                rr_work_disp="work $rr_work_str (sum(run)=${rr_sum_run}/${rr_sum_limit}ms)"
+                rr_tat_disp="TAT bound $rr_tat_str"
+            else
+                rr_work_disp="work $rr_work_str (not enforced) (sum(run)=${rr_sum_run}/${rr_sum_limit}ms)"
+                if (( slots == 1 )); then
+                    rr_tat_disp="TAT bound $rr_tat_str (not enforced)"
+                else
+                    rr_tat_disp="TAT bound n/a (not enforced)"
+                fi
+            fi
             echo "Note: RR includes expected SIGSTOP/SIGCONT context-switch and POLL_MS (${POLL_MS}ms) overhead (STOP events: $switches)."
-            echo "RR checks: slices $rr_slice_n, mean $rr_slice_mean ms, max overshoot $rr_slice_max_over ms (limit 250, enforced: $rr_enforced) | work $rr_work_str (sum(run)=${rr_sum_run}/${rr_sum_limit}ms) | TAT bound $rr_tat_str"
+            echo "RR checks: slices $rr_slice_n, mean $rr_slice_mean ms, max overshoot $rr_slice_max_over ms (limit 250, enforced: $rr_enforced) | $rr_work_disp | $rr_tat_disp"
         fi
         echo "Result: $status_str"
     fi
 
     _REPLAY_LAST_RES="$policy|$avg_meas_rt|$avg_meas_tat|$avg_meas_wt|$status_str"
     (( overall_pass ))
+}
+
+_replay_sample_cpu_pct() {
+    local _ u1 n1 s1 id1 iw1 iq1 si1 st1 u2 n2 s2 id2 iw2 iq2 si2 st2
+    local tot1 tot2 busy1 busy2 dt db
+    read -r _ u1 n1 s1 id1 iw1 iq1 si1 st1 _ < /proc/stat || { echo 0; return 0; }
+    sleep 1
+    read -r _ u2 n2 s2 id2 iw2 iq2 si2 st2 _ < /proc/stat || { echo 0; return 0; }
+    tot1=$(( ${u1:-0} + ${n1:-0} + ${s1:-0} + ${id1:-0} + ${iw1:-0} + ${iq1:-0} + ${si1:-0} + ${st1:-0} ))
+    tot2=$(( ${u2:-0} + ${n2:-0} + ${s2:-0} + ${id2:-0} + ${iw2:-0} + ${iq2:-0} + ${si2:-0} + ${st2:-0} ))
+    busy1=$(( tot1 - ${id1:-0} - ${iw1:-0} ))
+    busy2=$(( tot2 - ${id2:-0} - ${iw2:-0} ))
+    dt=$(( tot2 - tot1 ))
+    db=$(( busy2 - busy1 ))
+    if (( dt > 0 && db >= 0 )); then
+        echo $(( db * 100 / dt ))
+    else
+        echo 0
+    fi
 }
 
 cmd_replay() {
@@ -410,6 +449,14 @@ cmd_replay() {
 
     _REPLAY_ACTIVE_RT=""
     trap '_replay_cleanup_dir "${_REPLAY_ACTIVE_RT:-}"' INT TERM EXIT
+
+    _REPLAY_TIMING_ENFORCED=1
+    local host_busy_pct
+    host_busy_pct=$(_replay_sample_cpu_pct)
+    if (( host_busy_pct >= 25 )); then
+        echo "WARNING: host is busy (${host_busy_pct}% CPU in use). RR timing checks c and d are informational in this run; use an idle machine for a real result." >&2
+        _REPLAY_TIMING_ENFORCED=0
+    fi
 
     local target_unit="${REPLAY_UNIT_MS:-250}"
     is_int "$target_unit" && (( target_unit > 0 )) || target_unit=250

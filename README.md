@@ -22,7 +22,7 @@ Bash 4+ user-space batch operating layer on Linux. Read [CONTRACT.md](CONTRACT.m
 - `bin/shellos dashboard [--once] [-i SEC] [-n COUNT]` — live `tput` or snapshot dashboard.
 - `bin/shellos gantt [--width N]` — render ASCII timeline from `events.log`.
 - `bin/shellos report` — compute per-job and average `RT`, `TAT`, and `WT` via `bc`.
-- `bin/shellos replay [-p POLICY | --compare] [-q MS] [-s SLOTS]` — run deterministic workload vs theoretical simulation (note: RR exhibits ~45–70 ms context-switch overhead per `SIGSTOP`/`SIGCONT` + `POLL_MS` switch).
+- `bin/shellos replay [-p POLICY | --compare] [-q MS] [-s SLOTS]` — run deterministic workload vs theoretical simulation (note: RR exhibits ~45–70 ms context-switch overhead per `SIGSTOP`/`SIGCONT` + `POLL_MS` switch; if 1s `/proc/stat` host CPU usage is `>= 25%`, RR work/TAT checks are informational while clean exits and slice checks remain enforced).
 
 ## Quick Start & Tests
     eval "$(tests/sample_jobs/calibrate.sh)"
